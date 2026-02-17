@@ -375,8 +375,11 @@ class ShipActions:
 
 class ShipInput:
 
-    def get_ship_actions(self, ship: Ship, keys: PygameKey) -> ShipActions:
+    def get_ship_actions(self, ship: Ship, keys: pygame.key.ScancodeWrapper) -> ShipActions:
         """Do nothing, be ready to be overwritten soon."""
+        # Not sure if it's correct to return this. It makes the error msg go away
+        # and shouldn't break anything because this method is overwritten anayway
+        return ShipActions()
 
 
 @dataclass
@@ -440,16 +443,27 @@ class ShipInputTank(ShipInput):
             if ship.angular_velocity > SMALL_ANGULAR_VEL:
                 self._rotation_state = RotationState.RIGHT
 
-    def get_ship_actions(self, ship: Ship, keys: PygameKey) -> ShipActions:
-        self._rotation_state = RotationState.NONE if (keys[self.thruster_L] == keys[self.thruster_R]) else (RotationState.LEFT if keys[self.thruster_L] else RotationState.RIGHT)
+    def get_ship_actions(self, ship: Ship, keys: pygame.key.ScancodeWrapper) -> ShipActions:
+        """Return ShipActions for a ship using tank controls, the actions a ship is taking at this exact moment."""
+        self._rotation_state = (
+            RotationState.NONE
+            if (keys[self.thruster_L] == keys[self.thruster_R])
+            else (RotationState.LEFT if keys[self.thruster_L] else RotationState.RIGHT)
+        )
         self._handle_rotation(ship)
 
+        thrust_state = (
+            ThrustState.FORWARD
+            if (keys[self.thruster_forward] == keys[self.thruster_backward])
+            else (ThrustState.FORWARD if keys[self.thruster_forward] else ThrustState.BACKWARD)
+        )
+
         return ShipActions(
-            rotation_state = self._rotation_state,
-            thrust_state = ThrustState.FORWARD if (keys[self.thruster_forward] == keys[self.thruster_backward]) else (ThrustState.FORWARD if keys[self.thruster_forward] else ThrustState.BACKWARD),
-            shooting = keys[self.shoot],
-            releasing_flares = keys[self.release_flares],
-            boost = keys[self.boost],
+            rotation_state=self._rotation_state,
+            thrust_state=thrust_state,
+            shooting=keys[self.shoot],
+            releasing_flares=keys[self.release_flares],
+            boost=keys[self.boost],
         )
 
     @classmethod
@@ -479,7 +493,8 @@ class ShipInputAbsolute(ShipInput):
 
     _desired_direction = Vec2(0.0, 0.0)
 
-    def get_ship_actions(self, ship: Ship, keys: PygameKey) -> ShipActions:
+    def get_ship_actions(self, ship: Ship, keys: pygame.key.ScancodeWrapper) -> ShipActions:
+        """Return ShipActions for a ship using absolute controls, the actions a ship is taking at this exact moment."""
         if any([keys[self.north], keys[self.south], keys[self.west], keys[self.east]]):
             desired_direction = Vec2(0.0, 0.0)
             # We could use a fancy single-line-stunt with zip() and list-comprehensions, but this is way more readable.
