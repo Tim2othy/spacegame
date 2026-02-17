@@ -405,36 +405,36 @@ class ShipInputTank(ShipInput):
     boost: PygameKey
 
     _rotation_state: RotationState = RotationState.NONE
-    _turn_L: float = 0.0
-    _turn_R: float = 0.0
-    _turn_back_L: float = 0.0
-    _turn_back_R: float = 0.0
+    _turn_l: float = 0.0
+    _turn_r: float = 0.0
+    _turn_back_l: float = 0.0
+    _turn_back_r: float = 0.0
 
     def _handle_rotation(self, ship) -> None:
         if self._rotation_state == RotationState.LEFT:
-            self._turn_L += ROT_STATE_DELTA
-            self._turn_back_R += ROT_STATE_DELTA
+            self._turn_l += ROT_STATE_DELTA
+            self._turn_back_r += ROT_STATE_DELTA
         if self._rotation_state == RotationState.RIGHT:
-            self._turn_R += ROT_STATE_DELTA
-            self._turn_back_L += ROT_STATE_DELTA
+            self._turn_r += ROT_STATE_DELTA
+            self._turn_back_l += ROT_STATE_DELTA
 
         self._rotation_state = RotationState.NONE
 
         # If you want to turn from 40° to 110° you have to press the left key until you reach 75°.
         # Then you automatically decelerate from  75° to 110° and come to a stop there.
 
-        if self._turn_L > 0:
-            self._turn_L -= ROT_STATE_DELTA
+        if self._turn_l > 0:
+            self._turn_l -= ROT_STATE_DELTA
             self._rotation_state = RotationState.LEFT
-        elif self._turn_back_R > 0:
-            self._turn_back_R -= ROT_STATE_DELTA
+        elif self._turn_back_r > 0:
+            self._turn_back_r -= ROT_STATE_DELTA
             self._rotation_state = RotationState.RIGHT
 
-        if self._turn_R > 0:
-            self._turn_R -= ROT_STATE_DELTA
+        if self._turn_r > 0:
+            self._turn_r -= ROT_STATE_DELTA
             self._rotation_state = RotationState.RIGHT
-        elif self._turn_back_L > 0:
-            self._turn_back_L -= ROT_STATE_DELTA
+        elif self._turn_back_l > 0:
+            self._turn_back_l -= ROT_STATE_DELTA
             self._rotation_state = RotationState.LEFT
 
         if self._rotation_state == RotationState.NONE:
