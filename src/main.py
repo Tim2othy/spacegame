@@ -87,7 +87,9 @@ async def main() -> None:
                     break
                 camera.nearest_object = universe.find_nearest_object_to(player)
                 camera.step()
-                minimap_camera.step()
+                minimap_camera.step_mini()
+                minimap_camera.zoom = camera.zoom / 10
+                # The minimap needs to be this much more zoomed out otherwise it reveals nothing new.
                 universe.draw(camera)
                 universe.draw_text(camera, player, clock.get_fps())
 

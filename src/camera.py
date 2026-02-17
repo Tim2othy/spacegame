@@ -54,7 +54,7 @@ class Camera(Pos):
         if not (math.isfinite(zoom) and zoom > 0):
             raise ValueError
         self._BASE_ZOOM: float = zoom
-        self._zoom: float = zoom
+        self.zoom: float = zoom
         self.nearest_object: PosVel | None = None
 
         self._surface: pygame.Surface = surface
@@ -82,8 +82,8 @@ class Camera(Pos):
             # Prevent tiny zoom values, giant zoom values are prevented by "+ ZOOM_ADD" above
             new_zoom = max(MIN_ZOOM, new_zoom)
 
-        self._zoom *= 0.9
-        self._zoom += 0.1 * new_zoom
+        self.zoom *= 0.9
+        self.zoom += 0.1 * new_zoom
 
     def _update_midpoint(self) -> None:
         """Update the midpoint that the camera is centered on."""
@@ -93,7 +93,7 @@ class Camera(Pos):
         new_midpoint = self.nearest_object.pos_relative_to(self._tracking) / 2.0
         difference = new_midpoint - self._midpoint
         # cap size of shift, but make camera shift more the more zoomed out
-        max_length_shift = MAX_CAMERA_SHIFT / (1 - MIN_ZOOM) * (MAX_ZOOM - self._zoom) * 2
+        max_length_shift = MAX_CAMERA_SHIFT / (1 - MIN_ZOOM) * (MAX_ZOOM - self.zoom) * 2
         midpoint_shift = cap_vector_length(difference, max_length_shift)
         self._midpoint += midpoint_shift
 
@@ -102,7 +102,11 @@ class Camera(Pos):
         self._update_zoom()
         # self._update_midpoint()
         # self._midpoint = cap_vector_length(self._midpoint, 1000)
-        self._shift(self._tracking.pos_relative_to(self) + self._midpoint - self._surface_size / (2.0 * self._zoom))
+        self._shift(self._tracking.pos_relative_to(self) + self._midpoint - self._surface_size / (2.0 * self.zoom))
+
+    def step_mini(self) -> None:
+        """Update the minimapcamera's position to track the object it's tracking."""
+        self._shift(self._tracking.pos_relative_to(self) - self._surface_size / (2.0 * self.zoom))
 
     def _rectangle_intersects_surface(self, rect: Rect) -> bool:
         """Return whether a surfacespace-rectangle intersects the camera's surface."""
@@ -111,7 +115,7 @@ class Camera(Pos):
 
     def _world_to_surface(self, pos: Pos) -> Vec2:
         """Transform a Pos to surfacespace."""
-        return pos.pos_relative_to(self) * self._zoom
+        return pos.pos_relative_to(self) * self.zoom
 
     @global_profiler.profile_method
     def start_drawing_new_frame(self) -> None:
@@ -130,7 +134,7 @@ class Camera(Pos):
     def draw_circle(self, color: Color, center: Pos, radius: float, width: int = 0) -> None:
         """Draw a worldspace-circle. Optional `width` arg makes a ring."""
         surfacespace_center = self._world_to_surface(center)
-        surfacespace_radius = radius * self._zoom
+        surfacespace_radius = radius * self.zoom
         surfacespace_radius_vec = Vec2(surfacespace_radius, surfacespace_radius)
 
         # soft check for circle-surface-intersection:
@@ -150,7 +154,7 @@ class Camera(Pos):
         """Draw a worldspace-line with a given thickness."""
         screenspace_start, screenspace_end = self._world_to_surface(start), self._world_to_surface(end)
         enclosing_rect = _get_enclosing_rect((screenspace_start, screenspace_end))
-        surfacespace_thickness = thickness * self._zoom
+        surfacespace_thickness = thickness * self.zoom
         enclosing_rect.inflate_ip(surfacespace_thickness, surfacespace_thickness)
         if self._rectangle_intersects_surface(enclosing_rect):
             pygame.draw.line(self._surface, color, screenspace_start, screenspace_end, int(surfacespace_thickness))
