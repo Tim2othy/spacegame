@@ -145,8 +145,6 @@ async def show_menu(screen: Surface, options: UniverseOptions, font: Font) -> Un
                     option_selection_ix = (option_selection_ix + direction) % len(option_fields)
                 elif event.key in {pygame.K_LEFT, pygame.K_RIGHT}:
                     field = option_fields[option_selection_ix]
-                    # TODO: Since we already have a `field: Field`, is there something more
-                    # idiomatic than setattr, getattr?
                     setattr(options, field.name, not getattr(options, field.name))
         await asyncio.sleep(0)
 
