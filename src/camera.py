@@ -62,7 +62,7 @@ class Camera(Pos):
     def _update_zoom(self) -> None:
         """Calculate zoom based on distance to nearest object.
 
-        Typical values around are:
+        Typical values are:
         dist =  600 and zoom =  0.3
         dist = 2500 and zoom =  0.15
         """
