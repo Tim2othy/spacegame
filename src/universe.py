@@ -15,7 +15,16 @@ from pygame.math import Vector2 as Vec2
 from physics import GRAVITATIONAL_CONSTANT, Disk, Particle, Pos, PosVel
 from profiler import global_profiler
 from projectiles import Missile, Rocket
-from ship import BulletEnemy, EnemyConfig, MissileEnemy, PlayerConfig, PlayerShip, RocketEnemy, ShipInputTank, ShipInputAbsolute
+from ship import (
+    BulletEnemy,
+    EnemyConfig,
+    MissileEnemy,
+    PlayerConfig,
+    PlayerShip,
+    RocketEnemy,
+    ShipInputAbsolute,
+    ShipInputTank,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
