@@ -50,7 +50,7 @@ class Camera(Pos):
         """
         super().__init__(tracking, Vec2(0, 0))
         self._tracking: PosVel = tracking
-        self.zoom: float = 1.0
+        self.zoom: float = 0.5
         self.nearest_object: PosVel | None = None
 
         self._surface: pygame.Surface = surface
