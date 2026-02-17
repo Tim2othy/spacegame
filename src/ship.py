@@ -460,7 +460,7 @@ class ShipInputTank(ShipInput):
         self._handle_rotation(ship)
 
         thrust_state = (
-            ThrustState.FORWARD
+            ThrustState.NONE
             if (keys[self.thruster_forward] == keys[self.thruster_backward])
             else (ThrustState.FORWARD if keys[self.thruster_forward] else ThrustState.BACKWARD)
         )
