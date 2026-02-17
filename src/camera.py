@@ -6,7 +6,6 @@ surfacespace == Coordinates on the screen
 
 from __future__ import annotations
 
-import math
 from typing import TYPE_CHECKING
 
 import pygame
@@ -25,7 +24,7 @@ MAX_ZOOM = 0.9  # not really being used yet
 # These three parameters influence the main camera zoom, for the explanation asume the sun is the closest object
 ZOOM_POWER = 0.97  # Smaller -> when zooming out, the sun gains screen distance more slowly, also zoom out more slow
 ZOOM_ADD = 200  # Larger -> When very zoomed in the screen distance to sun will be smaller
-ZOOM_MULTI = 1000  # Smaller -> Everything is zoomed out more
+ZOOM_MULTI = 500  # Smaller -> Everything is zoomed out more
 
 MAX_CAMERA_SHIFT = 5
 
@@ -40,7 +39,7 @@ def cap_vector_length(vector: Vec2, max_length: float) -> Vec2:
 class Camera(Pos):
     """A camera with dynamic position and zoom, drawing to a fixed Surface."""
 
-    def __init__(self, surface: pygame.Surface, tracking: PosVel, zoom: float) -> None:
+    def __init__(self, surface: pygame.Surface, tracking: PosVel) -> None:
         """Construct a new camera, tracking a fixed object.
 
         Raises a ValueError if `zoom` is not finite and strictly positive.
@@ -51,10 +50,7 @@ class Camera(Pos):
         """
         super().__init__(tracking, Vec2(0, 0))
         self._tracking: PosVel = tracking
-        if not (math.isfinite(zoom) and zoom > 0):
-            raise ValueError
-        self._BASE_ZOOM: float = zoom
-        self.zoom: float = zoom
+        self.zoom: float = 1.0
         self.nearest_object: PosVel | None = None
 
         self._surface: pygame.Surface = surface
@@ -78,7 +74,7 @@ class Camera(Pos):
             average = dist + speed * 0.2
             zoom_value = average**ZOOM_POWER + ZOOM_ADD
             # Inverse relationship produces sensible zooming
-            new_zoom = ZOOM_MULTI * self._BASE_ZOOM / zoom_value
+            new_zoom = ZOOM_MULTI / zoom_value
             # Prevent tiny zoom values, giant zoom values are prevented by "+ ZOOM_ADD" above
             new_zoom = max(MIN_ZOOM, new_zoom)
 

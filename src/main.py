@@ -48,11 +48,11 @@ async def init_game() -> tuple[Universe, list[tuple[PlayerShip, Camera]], Camera
         topleft = (player_ix * SCREEN_SIZE.x / player_count, 0)
         size = (SCREEN_SIZE.x / player_count, SCREEN_SIZE.y)
         subsurface = screen_surface.subsurface((topleft, size))
-        camera = Camera(subsurface, player, 1.0 / 2.0)
+        camera = Camera(subsurface, player)
         players_and_cameras.append((player, camera))
 
     minimap_surface = screen_surface.subsurface(((SCREEN_SIZE.x - MINIMAP_SIZE.x, 0), MINIMAP_SIZE))
-    minimap_camera = Camera(minimap_surface, player_ships[0], 0.01)
+    minimap_camera = Camera(minimap_surface, player_ships[0])
 
     return universe, players_and_cameras, minimap_camera, player_count
 
