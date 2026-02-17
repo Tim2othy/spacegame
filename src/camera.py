@@ -19,6 +19,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 
+SCREEN_SIZE = pygame.math.Vector2(1700, 1000)
+MINIMAP_SIZE = pygame.math.Vector2(200, 200)
+
 MIN_ZOOM = 0.04
 MAX_ZOOM = 0.9  # not really being used yet
 # These three parameters influence the main camera zoom, for the explanation asume the sun is the closest object

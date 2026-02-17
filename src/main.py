@@ -12,15 +12,12 @@ import pygame
 from pygame import Color, Surface
 from pygame.font import Font
 
-from camera import Camera
+from camera import MINIMAP_SIZE, SCREEN_SIZE, Camera
 from profiler import global_profiler
 from universe import Universe, UniverseOptions
 
 if TYPE_CHECKING:
     from ship import PlayerShip
-
-SCREEN_SIZE = pygame.math.Vector2(1700, 1000)
-MINIMAP_SIZE = pygame.math.Vector2(200, 200)
 
 
 async def get_font_screen_surface() -> tuple[Surface, Font]:
