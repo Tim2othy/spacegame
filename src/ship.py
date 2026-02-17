@@ -374,8 +374,10 @@ class ShipActions:
     boost: bool = False
 
 class ShipInput:
+
     def get_ship_actions(self, ship: Ship, keys: PygameKey) -> ShipActions:
-        pass
+        """Do nothing, be ready to be overwritten soon."""
+
 
 @dataclass
 class ShipInputTank(ShipInput):
@@ -489,7 +491,7 @@ class ShipInputAbsolute(ShipInput):
                 desired_direction += Vec2(-1.0, 0.0)
             if keys[self.east]:
                 desired_direction += Vec2(1.0, 0.0)
-            
+
             self._desired_direction = desired_direction
 
         rotation_state = ship.calculate_rotation(self._desired_direction)
@@ -501,11 +503,11 @@ class ShipInputAbsolute(ShipInput):
             thrust_state = ThrustState.FORWARD if dot_product > 0.0 else ThrustState.BACKWARD
 
         return ShipActions(
-            rotation_state = rotation_state,
-            thrust_state = thrust_state,
-            shooting = keys[self.shoot],
-            releasing_flares = keys[self.release_flares],
-            boost = keys[self.boost],
+            rotation_state=rotation_state,
+            thrust_state=thrust_state,
+            shooting=keys[self.shoot],
+            releasing_flares=keys[self.release_flares],
+            boost=keys[self.boost],
         )
 
     @classmethod
@@ -535,7 +537,7 @@ class PlayerConfig(ShipConfig):
 
     """
 
-    ship_input: ShipInput= field(default_factory = lambda: ShipInputTank.arrows())
+    ship_input: ShipInput = field(default_factory=lambda: ShipInputTank.arrows())
 
 
 class PlayerShip(Ship):
