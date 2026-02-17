@@ -379,6 +379,9 @@ class Universe:
             ship.step(dt)
         for enemy in self._enemy_ships:
             close_objects = self._nearby_planets(enemy)
+            if not isinstance(self.__star, Star):
+                msg = "self.__star should be a Star."
+                raise TypeError(msg)
             enemy.update_closest_object(close_objects, self.__star)
 
         # Planets

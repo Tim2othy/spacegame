@@ -27,7 +27,10 @@ from physics import (
 from projectiles import Bullet, Flare, Missile, Rocket
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from camera import Camera
+    from universe import Planet, Star
 
 GRAY = Color("gray")
 THRUST_COLOR = Color("orange")
@@ -367,6 +370,8 @@ type PygameKey = int
 
 @dataclass(kw_only=True)
 class ShipActions:
+    """Stores discrete information about actions a ship is taking at any one moment."""
+
     rotation_state: RotationState = RotationState.NONE
     thrust_state: ThrustState = ThrustState.NONE
     shooting: bool = False
@@ -374,8 +379,9 @@ class ShipActions:
     boost: bool = False
 
 class ShipInput:
+    """Base class for more specific ShipInput Classes, has only one method that will be overwritten."""
 
-    def get_ship_actions(self, ship: Ship, keys: pygame.key.ScancodeWrapper) -> ShipActions:
+    def get_ship_actions(self, ship: Ship, keys: pygame.key.ScancodeWrapper) -> ShipActions:  # noqa: ARG002
         """Do nothing, be ready to be overwritten soon."""
         # Not sure if it's correct to return this. It makes the error msg go away
         # and shouldn't break anything because this method is overwritten anayway
@@ -384,7 +390,7 @@ class ShipInput:
 
 @dataclass
 class ShipInputTank(ShipInput):
-    """Specification for which keys trigger what spaceship-action.
+    """Specification for which keys trigger what spaceship-action for tank controls Ship.
 
     Attributes:
         thruster_L (pygame_key): Left rotation thruster's key
@@ -393,6 +399,7 @@ class ShipInputTank(ShipInput):
         thruster_backward (pygame_key): Backward thruster's key
         shoot (pygame_key): Pew pew key
         release_flares (pygame_key): Flare-release key
+        boost (pygame_key): Boost ship key
 
     """
 
@@ -410,7 +417,7 @@ class ShipInputTank(ShipInput):
     _turn_back_l: float = 0.0
     _turn_back_r: float = 0.0
 
-    def _handle_rotation(self, ship) -> None:
+    def _handle_rotation(self, ship: Ship) -> None:
         if self._rotation_state == RotationState.LEFT:
             self._turn_l += ROT_STATE_DELTA
             self._turn_back_r += ROT_STATE_DELTA
@@ -483,6 +490,8 @@ class ShipInputTank(ShipInput):
 
 @dataclass
 class ShipInputAbsolute(ShipInput):
+    """Specification for which keys trigger what spaceship-action for absolute controls Ship."""
+
     north: PygameKey
     west: PygameKey
     south: PygameKey
@@ -636,7 +645,7 @@ class BulletEnemy(Ship):
         self.ai.step(dt)
         super().step(dt)
 
-    def update_closest_object(self, close_planets, star) -> None:
+    def update_closest_object(self, close_planets: Iterator[Planet], star: Star) -> None:
         """Find and store the closest enemy from the provided list."""
         self.closest_object = None
         self.closest_object_distance = float("inf")
