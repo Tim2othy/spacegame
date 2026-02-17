@@ -155,7 +155,7 @@ def test_gravitational_well() -> None:
         pos = Vec2(0, 0)
         pos.from_polar((12_500, 360 * i / num_disks))
         if i % 4 == 0 or i % 3 == 0:
-            ship_config = PlayerConfig(relative_pos=pos, relative_vel=Vec2(100, -200), ship_input=ShipInput.wasd())
+            ship_config = PlayerConfig(relative_pos=pos, relative_vel=Vec2(100, -200))
             universe.add_player(ship_config, relative_to=big_planet)
         else:
             universe.add_planet(
