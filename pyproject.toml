@@ -43,6 +43,9 @@ lint = [
 
 [tool.pytest.ini_options]
 addopts = "--doctest-modules -n auto"
+pythonpath = ["src"]
+testpaths = ["src", "tests"]
+norecursedirs = ["build", ".*"]
 
 [tool.black]
 line-length = 120

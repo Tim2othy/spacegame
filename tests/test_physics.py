@@ -6,8 +6,8 @@ import pytest
 from pygame import Color, Surface
 from pygame.math import Vector2 as Vec2
 
-from src.camera import Camera
-from src.physics import Disk, Pos, PosVel
+from camera import Camera
+from physics import Disk, Pos, PosVel
 
 ORIGIN = PosVel._new_origin_and_only_use_this_if_you_really_know_what_you_are_doing()
 
@@ -81,8 +81,9 @@ def test_disk_drawing() -> None:
     black = Color(0, 0, 0)
 
     camera_center = PosVel(ORIGIN, Vec2(-3, 4), Vec2(0, 0))
-    camera = Camera(Surface((width, height)), camera_center, zoom=1.0)
-    camera.step()
+    camera = Camera(Surface((width, height)), camera_center)
+    camera.zoom = 1.0
+    camera.recenter()
 
     disk = Disk(ORIGIN, Vec2(1, 0), Vec2(0, 0), radius=10, color=color)
     disk.draw(camera)

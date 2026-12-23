@@ -1,6 +1,6 @@
 import time
 
-from src.profiler import global_profiler
+from profiler import global_profiler
 
 
 def test_profiler() -> None:

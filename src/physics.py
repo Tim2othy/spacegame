@@ -1,4 +1,8 @@
-"""Physical objects, and the interactions between them."""
+"""Physical objects, and the interactions between them.
+
+Everything here is relative: there is no absolute position or velocity you can read,
+only the position/velocity of one object relative to another.
+"""
 
 from __future__ import annotations
 
@@ -17,13 +21,16 @@ GRAY = Color("gray")
 SMALL_ANGLE = 0.5
 SMALL_ANGULAR_VEL = 5.0
 APPROACH_SPEED = 1000.0
-FUEL_USAGE = 0.01
-FUEL = 100 * 3
 
 GRAVITATIONAL_CONSTANT = 0.02
 BOUNCINESS = 0.7  # In [0,1], if set to 1, collisions cause no damage.
 BOUNCE_DAMAGE_THRESHOLD = 1.3e6  # Threshold so bouncing causes damage.
 BOUNCE_DAMAGE_SCALAR = 1e-4
+
+# Fuel is measured directly in delta-v: the total change of velocity the engines can still produce.
+# Burning the main engine with acceleration `a` for `dt` seconds uses `a * dt` fuel.
+DEFAULT_FUEL = 4000.0
+RCS_FUEL_PER_SECOND = 6.0  # Rotation thrusters are cheap, but not free.
 
 
 class ThrustState(Enum):
@@ -101,18 +108,33 @@ class PosVel(Pos):
         """Return `self`'s velocity relative to `other`."""
         return self.__vel - other.__vel
 
+    def _snap_to(self, other: PosVel, relative_pos: Vec2, relative_vel: Vec2) -> None:
+        """Move `self` so its position/velocity relative to `other` are exactly the given ones.
+
+        Used for rigid attachments (docking, towing, kinematic orbits).
+        """
+        self._shift(other.pos_relative_to(self) + relative_pos)
+        self._add_vel(other.vel_relative_to(self) + relative_vel)
+
 
 class Particle(PosVel):
-    """A single-pixel particle with a color, velocity, and limited lifetime."""
+    """A small particle with a color, velocity, and limited lifetime."""
 
-    def __init__(
-        self, relative_to: PosVel, relative_pos: Vec2, relative_vel: Vec2, color: Color, lifetime: float
+    def __init__(  # noqa: PLR0913
+        self,
+        relative_to: PosVel,
+        relative_pos: Vec2,
+        relative_vel: Vec2,
+        color: Color,
+        lifetime: float,
+        size: float = 0.0,
     ) -> None:
-        """Create a new Particle."""
+        """Create a new Particle. `size` is its worldspace-radius, 0 means a single pixel."""
         super().__init__(relative_to, relative_pos, relative_vel)
         self._base_color: Color = Color(color)
         self._max_lifetime: float = lifetime
         self._lifetime: float = lifetime
+        self.size: float = size
 
     def step_and_survives(self, dt: float) -> bool:
         """Apply velocity to self and reduce lifetime. Return whether the lifetime has elapsed."""
@@ -122,7 +144,7 @@ class Particle(PosVel):
 
     def draw(self, camera: Camera) -> None:
         """Draw `self` on `camera`."""
-        camera.draw_pixel(self._base_color, max(0, min(1, self._lifetime / self._max_lifetime)), self)
+        camera.draw_particle(self._base_color, max(0, min(1, self._lifetime / self._max_lifetime)), self, self.size)
 
 
 class Disk(PosVel):
@@ -141,6 +163,7 @@ class Disk(PosVel):
         self.mass = radius**3 * math.pi * 4 / 3
         self.angle: float = 0.0
         self.angular_velocity: float = 0.0
+        self.name: str = type(self).__name__
 
     def add_impulse(self, impulse: Vec2) -> None:
         """Add an impulse to `self`."""
@@ -174,6 +197,11 @@ class Disk(PosVel):
         draw_color = color or self.color
         camera.draw_circle(draw_color, self, self.radius)
 
+    def surface_distance_to(self, other: Pos) -> float:
+        """Distance from `other` to `self`'s surface (negative if inside), and from other's surface if a Disk."""
+        other_radius = other.radius if isinstance(other, Disk) else 0.0
+        return self.distance_to(other) - self.radius - other_radius
+
     def intersects_disk(self, other: Disk) -> bool:
         """Determine whether `self` intersects `other`.
 
@@ -181,6 +209,24 @@ class Disk(PosVel):
         barring floating-point rounding-errors.
         """
         return self.distance_squared_to(other) < (self.radius + other.radius) ** 2
+
+    def swept_intersects_disk(self, other: Disk, dt: float) -> bool:
+        """Whether `self` and `other` touched at any point during the last `dt` seconds.
+
+        Assumes constant relative velocity during that time. Unlike `intersects_disk`,
+        this can't miss fast objects (e.g. bullets) that tunnel through each other within one step.
+        """
+        rel_pos = other.pos_relative_to(self)
+        rel_vel = other.vel_relative_to(self)
+        radii = self.radius + other.radius
+        travelled = rel_vel * dt
+        start = rel_pos - travelled
+        length_squared = travelled.length_squared()
+        if length_squared == 0:
+            return rel_pos.length_squared() < radii**2
+        t = max(0.0, min(1.0, -start.dot(travelled) / length_squared))
+        closest = start + travelled * t
+        return closest.length_squared() < radii**2
 
     def bounce_disks(self, other: Disk) -> float | None:
         """Bounce two disks off each other if they are overlapping.
@@ -228,10 +274,13 @@ class Disk(PosVel):
         # Respect the relative mass.
         overlap = radii_sum - distance
         correction = normal * overlap
-        if math.isfinite(self.mass):
+        if math.isfinite(self.mass) and math.isfinite(other.mass):
             self._shift(-correction * (1 - self.mass / (self.mass + other.mass)))
-        if math.isfinite(other.mass):
             other._shift(correction * (1 - other.mass / (self.mass + other.mass)))
+        elif math.isfinite(self.mass):
+            self._shift(-correction)
+        elif math.isfinite(other.mass):
+            other._shift(correction)
 
         # Return damage
         return max(0, impulse_scalar - BOUNCE_DAMAGE_THRESHOLD) * (1 - BOUNCINESS) * BOUNCE_DAMAGE_SCALAR
@@ -243,21 +292,34 @@ class Disk(PosVel):
 
 
 class Mover(Disk):
-    """A disk that can apply force to itself and move around."""
+    """A disk that can apply force to itself and move around.
+
+    Fuel is measured in delta-v, see `DEFAULT_FUEL`.
+    """
 
     THRUST = 1.0
     ROTATION_THRUST = 1.0
+    MAX_FUEL = DEFAULT_FUEL
 
     def __init__(
         self, relative_to: PosVel, relative_pos: Vec2, relative_vel: Vec2, radius: float, color: Color = GRAY
     ) -> None:
         """Initialize a Mover, inheriting from Disk."""
         super().__init__(relative_to, relative_pos, relative_vel, radius, color)
-        self.forward: Vec2 = Vec2(0, 0)
-        self.fuel: float = FUEL
+        self.forward: Vec2 = self.get_faced_direction()
+        self.max_fuel: float = self.MAX_FUEL
+        self.fuel: float = self.max_fuel
+        self.thrust_multiplier: float = 1.0
+        # Acceleration delivered by the engines during the last step. This is the acceleration
+        # the crew feels: gravity makes everything fall together, so it isn't felt.
+        self.engine_acceleration: float = 0.0
 
         self.rotation_state = RotationState.NONE
         self.thrust_state = ThrustState.NONE
+
+    def max_acceleration(self) -> float:
+        """Acceleration the main engine produces when firing."""
+        return self.THRUST * self.thrust_multiplier / self.mass
 
     def get_faced_direction(self) -> Vec2:
         """Get `self`'s (normalized) faced direction from its `angle`."""
@@ -267,7 +329,7 @@ class Mover(Disk):
 
     def calculate_rotation(self, desired_direction: Vec2 | None) -> RotationState:
         """Calculate rotation state based on current angle, desired angle, and current angular velocity."""
-        if desired_direction is None:
+        if desired_direction is None or desired_direction == Vec2(0, 0):
             return RotationState.NONE
         angular_velocity = self.angular_velocity
         desired_angle = math.degrees(math.atan2(desired_direction.y, desired_direction.x))
@@ -295,37 +357,22 @@ class Mover(Disk):
     def step(self, dt: float) -> None:
         """Get direction and use thrusters."""
         self.forward = self.get_faced_direction()
+        self.engine_acceleration = 0.0
 
-        if self.fuel > FUEL_USAGE * 2:
+        if self.fuel > 0:
             if self.rotation_state == RotationState.LEFT:
                 self.apply_angular_force(self.ROTATION_THRUST, dt)
             if self.rotation_state == RotationState.RIGHT:
                 self.apply_angular_force(-self.ROTATION_THRUST, dt)
-
-            force = self.forward * self.THRUST
-            if self.thrust_state == ThrustState.FORWARD:
-                self.apply_force(force, dt)
-            if self.thrust_state == ThrustState.BACKWARD:
-                self.apply_force(-force, dt)
-
             if self.rotation_state != RotationState.NONE:
-                self.fuel -= FUEL_USAGE
+                self.fuel -= RCS_FUEL_PER_SECOND * dt
+
             if self.thrust_state != ThrustState.NONE:
-                self.fuel -= FUEL_USAGE
+                acceleration = self.max_acceleration()
+                direction = self.forward if self.thrust_state == ThrustState.FORWARD else -self.forward
+                self._add_vel(direction * acceleration * dt)
+                self.fuel -= acceleration * dt
+                self.engine_acceleration = acceleration
+            self.fuel = max(0.0, self.fuel)
 
         super().step(dt)
-
-
-class BasicAI:
-    """Base class for AI."""
-
-    def __init__(self) -> None:
-        """Create a new AI controller."""
-        self.action_timer: float = 0.0
-        self.delta_target: Vec2 = Vec2(1, 1)
-        self.delta_target_vel: Vec2 = Vec2(1, 1)
-
-    def _execute_ram(self) -> None:
-        """Return desired direction and thrust state for ram behavior."""
-        desired_relative_vel = self.delta_target.normalize() * APPROACH_SPEED
-        self.desired_direction = desired_relative_vel + self.delta_target_vel

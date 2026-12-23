@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 from pygame import Color
 from pygame.math import Vector2 as Vec2
 
-from physics import BasicAI, Mover, Pos, PosVel, ThrustState
+from autopilot import BasicAI
+from physics import Mover, Pos, PosVel, ThrustState
 
 if TYPE_CHECKING:
     from camera import Camera
@@ -30,15 +32,18 @@ MISSILE_HOMING_DURATION = 30.0
 
 ROCKET_TIMES_HOMES = 3
 
-FLARE_COLOR = Color("yellow")
+FLARE_COLOR = Color(255, 230, 120)
 
 PROJECTILE_LIFETIME = 40.0  # Lifetime in seconds
+TRACER_TIME = 0.018  # Tracers are drawn as long as the distance a bullet covers in this time (motion blur)
+MAX_TRACER_LENGTH = 120.0
 
 
 class Bullet(Mover):
-    """A triangular bullet."""
+    """A small, fast bullet, drawn as a tracer."""
 
     DAMAGE = BULLET_DAMAGE
+    MAX_FUEL = math.inf
 
     def __init__(self, relative_to: PosVel, relative_pos: Vec2, relative_vel: Vec2, color: Color) -> None:
         """Create a new basic Bullet."""
@@ -57,12 +62,11 @@ class Bullet(Mover):
         return self.lifetime <= 0
 
     def draw(self, camera: Camera, color: Color | None = None) -> None:
-        """Draw `self` on `camera`."""
-        forward = Vec2(1, 0) if self.relative_vel.length_squared() == 0 else self.relative_vel.normalize()
-        camera.draw_polygon(
-            color or self.color,
-            [Pos(self, 4 * forward), Pos(self, 4 * forward.rotate(150)), Pos(self, 4 * forward.rotate(-150))],
-        )
+        """Draw `self` as a tracer, streaked along its velocity relative to the viewer."""
+        streak = self.vel_relative_to(camera.tracking) * TRACER_TIME
+        if streak.length_squared() > MAX_TRACER_LENGTH**2:
+            streak.scale_to_length(MAX_TRACER_LENGTH)
+        camera.draw_tracer(color or self.color, self, streak)
 
 
 class Rocket(Bullet):
@@ -89,24 +93,24 @@ class Rocket(Bullet):
         self.ai.step(dt)
         super().step(dt)
 
+    def is_burning(self) -> bool:
+        """Whether the rocket motor is currently firing."""
+        total_duration = ROCKET_TIMES_HOMES * self.CYCLE_DURATION
+        elapsed_time = total_duration - self.ai.action_timer
+        current_cycle = int(elapsed_time / self.CYCLE_DURATION)
+        time_in_current_cycle = elapsed_time % self.CYCLE_DURATION
+        return current_cycle < ROCKET_TIMES_HOMES and time_in_current_cycle <= self.HOMING_DURATION
+
     def draw(self, camera: Camera, color: Color | None = None) -> None:
         """Draw `self` to `camera`."""
         draw_color = color or self.color
-        forward = self.forward
+        s = camera.cosmetic_scale(6, 3)
+        forward = self.forward * s
         left = Vec2(-forward.y, forward.x)
         right = -left
         backward = -forward
 
-        # Convert decreasing timer to the equivalent increasing timer logic
-        total_duration = ROCKET_TIMES_HOMES * self.CYCLE_DURATION
-        elapsed_time = total_duration - self.ai.action_timer
-
-        current_cycle = int(elapsed_time / self.CYCLE_DURATION)
-        time_in_current_cycle = elapsed_time % self.CYCLE_DURATION
-        is_homing_phase = time_in_current_cycle <= self.HOMING_DURATION
-
-        if current_cycle < ROCKET_TIMES_HOMES and is_homing_phase:
-            # Thrust flame
+        if self.is_burning():
             camera.draw_polygon(
                 ROCKET_THRUST_COLOR,
                 [
@@ -116,8 +120,8 @@ class Rocket(Bullet):
                     Pos(self, 3 * (right + backward)),
                 ],
             )
+            camera.draw_glow(ROCKET_THRUST_COLOR, Pos(self, 6 * backward), 10 * s)
 
-        # Missile body
         camera.draw_polygon(
             draw_color,
             [
@@ -139,11 +143,14 @@ class Missile(Rocket):
 
     def draw(self, camera: Camera, color: Color | None = None) -> None:
         """Draw `self` on `camera`."""
-        forward = self.forward
+        s = camera.cosmetic_scale(10, 4)
+        forward = self.forward * s
         left = Vec2(-forward.y, forward.x)
         right = -left
         backward = -forward
 
+        if self.is_burning():
+            camera.draw_glow(ROCKET_THRUST_COLOR, Pos(self, 26 * backward), 9 * s)
         camera.draw_polygon(
             color or self.color,
             [
@@ -167,7 +174,8 @@ class Flare(Bullet):
 
     def draw(self, camera: Camera, color: Color | None = None) -> None:
         """Draw `self` to `camera`."""
-        camera.draw_circle(color or self.color, self, 5)
+        flicker = 0.6 + 0.4 * (self.lifetime * 7 % 1)
+        camera.draw_glow(color or self.color, self, 9 * flicker, min_px=3)
 
 
 class ProjectileAI(BasicAI):
@@ -184,23 +192,12 @@ class ProjectileAI(BasicAI):
 
     def step(self, dt: float) -> None:
         """Apply homing behavior based on a decreasing timer."""
-        # Decrease timer instead of increasing it
         self.action_timer -= dt
 
         self.delta_target = self.projectile.target.pos_relative_to(self.projectile)
         self.delta_target_vel = self.projectile.target.vel_relative_to(self.projectile)
 
-        # Determine which cycle we're in and position within that cycle
-        total_duration = ROCKET_TIMES_HOMES * self.projectile.CYCLE_DURATION
-        elapsed_time = total_duration - self.action_timer
-
-        # Calculate the same values as in the original version
-        current_cycle = int(elapsed_time / self.projectile.CYCLE_DURATION)
-        time_in_current_cycle = elapsed_time % self.projectile.CYCLE_DURATION
-        is_homing_phase = time_in_current_cycle <= self.projectile.HOMING_DURATION
-
-        # Logic remains the same as original
-        if current_cycle < ROCKET_TIMES_HOMES and is_homing_phase and self.delta_target != Vec2(0, 0):
+        if self.projectile.is_burning() and self.delta_target != Vec2(0, 0):
             self._execute_ram()
 
         self.projectile.rotation_state = self.projectile.calculate_rotation(self.desired_direction)
