@@ -5,293 +5,87 @@ SpaceGame is a 2D space simulation game featuring planets, stars, ships, and phy
 The game tries to obey the laws of relativity. For a spaceship flying through space the notion of an "absolute speed" shouldn't make any sense. And nowhere in the game
 should relativity be violated.
 
+Positions and velocities are private: `Pos.pos_relative_to(other)`, `PosVel.vel_relative_to(other)` are the only way to read them.
+New code should keep it that way. `PosVel._snap_to(other, rel_pos, rel_vel)` exists for things that are rigidly attached
+(docked ships, towed ships, kinematic station orbits).
 
 
-The files are:
-- camera: does camera stuff
-    - contains Camera class, does camera stuff
-- constants: most constants are where they are needed, but some are in this file
-- enemy_ai: does more complicated enemy AI stuff
-    - contains MarkovAI class
-- main: runs game, handles menu and game loop
-- physics: has basic classes
-    - contains main classes, Pos, PosVel, Particle, Body, Disk
-- profiler: does profiling stuff, not so important for docs
-- projectiles:
-    - contains Bullet, Rocket, Missile Flare classes
-- ship:
-    - contains ShipConfig, Ship, ShipInput, PlayerShip, EnemyConfig, BulletEnemy, RocketEnemy, MissileEnemy, MarkovEnemy classes
-- universe: all the celestial bodies and bullet-planet, planet-planet etc. interactions are handled here
-    - contains Star, PlanetConfig, Planet, UniverseOptions, Universe classes
+# Files
+
+Simulation
+- `physics.py`: `Pos`, `PosVel`, `Particle`, `Disk`, `Mover`.
+    - `Mover` has the engine model. Fuel is measured in delta-v: thrusting with acceleration `a` for `dt` costs `a * dt`.
+      Rotation thrusters (RCS) cost a little fuel too.
+    - `Disk.swept_intersects_disk` is used for bullets, so fast bullets can't tunnel through ships.
+- `universe.py`: `Star`, `Planet`, `Universe`.
+    - `Universe.step` order: planets, stations, ships, loose objects, particles, gravity, bounces, bullets,
+      crew/docking/contracts, removals, attachments.
+    - When there is a star, planets only feel the star's gravity ("on rails"). Ships, pickups and crew feel everything.
+    - `local_frame(pos)`: the frame speeds are shown in (station within 4000, else the dominant body).
+- `ship.py`: `Ship`, `PlayerShip`, enemies (`BulletEnemy` "Raider", `RocketEnemy` "Lancer", `MissileEnemy` "Hunter"),
+  `EnemyAI`, inputs (`KeyBindings`, `ShipInputTank`, `ShipInputAbsolute`).
+- `autopilot.py`: pure math for steering.
+    - `intercept_time` / `lead_point`: where to aim at a target moving at constant velocity.
+    - `rendezvous_acceleration`: come to rest next to a moving target (braking-curve velocity profile).
+    - `steer`: turn a desired acceleration into rotation and thrust states (ships only push along their axis).
+- `weapons.py`: `FireControl` (MANUAL / AUTO) and `Turret` (slews toward the lead point, reports a firing solution).
+- `crew.py`: `CrewSystem` (airlock queue, EVA, grip), `FloatingCrew` (thrown-off crew drifting with 90 s of oxygen).
+- `stations.py`: `Station` (kinematic circular orbit, infinite mass, docking, defence turret) and `Tug`.
+    - Tug state machine: OUTBOUND (rendezvous with the client) → SERVICING (attached, transfers fuel)
+      → TOWING (optional, brings the client home) → RETURNING → DONE.
+- `missions.py`: `Pickup`, `Contract`, `Career` (credits, upgrades, contract progress).
+- `projectiles.py`: `Bullet`, `Rocket`, `Missile`, `Flare`.
+
+Game
+- `world.py`: `GameOptions`, `build_world` (star, planets, stations, players, pirates) and `Director`
+  (offers contracts, spawns contract targets and ambushes, checks skirmish victory).
+- `game.py`: `Game`, one camera + HUD per player, keyboard events, overlays.
+- `main.py`: window, menu ↔ game loop, fixed physics timestep (1/120 s) with an accumulator.
+- `menu.py`: start menu.
+
+Presentation
+- `camera.py`: `Camera`. Auto-zoom from the distance to the nearest surface, speed look-ahead and combat framing,
+  smoothed in log-space; mouse-wheel bias on top. The view is screen-size independent.
+- `graphics.py`: palette, cached text, glow sprites, starfield, HUD panel/bar primitives.
+- `hud.py`: `Hud`: trajectory prediction, velocity markers, labels, off-screen markers, ship/NAV/contract panels,
+  radar, station menu, help.
+- `profiler.py`: profiling helpers.
 
 
-# What the files do
+# Class hierarchy
 
-## universe.py
-Core simulation module containing celestial bodies and physics.
-
-
-### Star
-*Extends: Disk*
-- **Purpose**: Represents a stationary celestial body
-- **Key Properties**:
-  - Position (x, y)
-  - Radius
-  - Color
-
-### PlanetConfig
-*Dataclass*
-- **Purpose**: Configuration settings for planet creation
-- **Attributes**:
-  - `relative_pos`: Initial position relative to reference point
-  - `relative_vel`: Initial velocity vector
-  - `radius`: Size of the planet
-
-### Planet
-*Extends: Disk*
-- **Purpose**: Represents a movable planet affected by physics
-- **Key Properties**:
-  - Position (x, y)
-  - Velocity vector
-  - Radius
-  - Mass (derived from radius)
-
-### UniverseOptions
-*Dataclass*
-- **Purpose**: Configuration for universe generation
-- **Notable Settings**:
-  - Dimensions
-  - Physics constants
-  - Generation parameters
-
-### Universe
-*Core simulation class*
-- **Purpose**: Manages all game elements and their interactions
-- **Key Methods**:
-  - `add_player(player)`: Adds a player ship to the universe
-  - `add_enemy(enemy)`: Adds an enemy ship to the universe
-  - `add_planet(planet)`: Adds a planet to the universe
-  - `_nearby_planets(position, radius)`: Returns planets within specified radius
-  - `apply_gravity_to(object)`: Applies gravitational forces to an object
-  - `apply_gravity()`: Applies gravity to all objects in the universe
-  - `apply_bounce()`: Handles collision physics
-  - `create_particles_on_disk(disk, count)`: Creates particle effects on a disk
-  - `create_particle_cloud(position, count)`: Creates a cloud of particles
-  - `collide_bullets()`: Handles bullet collision detection and effects
-  - `handle_input(input_state)`: Processes user input
-  - `step(dt)`: Advances simulation by time step
-  - `draw_background()`: Renders the background
-  - `draw()`: Renders all game objects
-  - `draw_text(text, position)`: Renders text at position
-  - `draw_grid()`: Renders coordinate grid
-  - `generate_planet(config)`: Creates a planet from configuration
-  - `from_options(options)`: Factory method to create universe from options
-
-## ship.py
-Module for player and enemy ship functionality.
+- **Pos**
+    - **Camera**
+    - **PosVel**
+        - **Particle**
+        - **Disk**
+            - **Star**, **Planet**, **Station**, **Pickup**, **FloatingCrew**
+            - **Mover** (engine, fuel)
+                - **Bullet** → **Flare**, **Rocket** → **Missile**
+                - **Ship**
+                    - **PlayerShip**
+                    - **Tug**
+                    - **BulletEnemy** → **RocketEnemy**, **MissileEnemy**
 
 
-### ShipConfig
-- **Purpose**: Configuration settings for ship creation
-- **Notable Attributes**:
-  - Ship size
-  - Speed characteristics
-  - Weapon settings
-  - Visual properties
+# How control works
 
-### Ship
-*Extends: Disk*
-- **Purpose**: Base class for player and enemy vessels
-- **Key Properties**:
-  - Position and velocity
-  - Health and shield status
-  - Weapon systems
-- **Key Methods**:
-  - `thrust(direction, power)`: Move the ship
-  - `rotate(angle)`: Change ship orientation
-  - `fire_weapon()`: Attack action
-  - `take_damage(amount)`: Handle incoming damage
-  - `update(dt)`: Update ship state
+Every ship ends up with a `rotation_state` and a `thrust_state`; `Mover.step` turns those into forces and fuel use.
+
+- **PlayerShip**: `handle_input(keys)` asks its `ShipInput` for `ShipActions`.
+    - Tank controls: left/right turn, up/down burn forward/backward. Releasing a turn key brakes the rotation symmetrically.
+    - Absolute controls: the ship turns toward the held direction and burns once aligned.
+    - The autopilot (match velocity) and docking override the keys.
+- **EnemyAI**: every second it re-evaluates `engaged` (target in sensor range), `can_see_target` (in firing range) and
+  `low_health`, then picks a behaviour: loiter at its anchor, search (rendezvous to a standoff distance), aim, retreat
+  or heal. In AUTO mode the turret aims and the hull jinks now and then.
+- **Tug**: its state machine calls `rendezvous_acceleration` + `steer`.
 
 
-
-
-### ShipInput
-
-### EnemyConfig
-
-### BulletEnemy
-
-### RocketEnemy
-
-### MissileEnemy
-
-### MarkovEnemy
-
-## camera.py
-Module handling viewport and coordinate transformations.
-
-
-### Camera
-*Extends: Pos*
-- **Purpose**: Controls the view into the game world
-- **Key Properties**:
-  - `_tracking`: Object camera follows
-  - `_zoom`: Scale factor for rendering
-  - `_surface`: Pygame surface to draw on
-  - `_surface_size`: Dimensions of rendering area
-  - `_surface_rect`: Rectangle defining render boundaries
-- **Key Methods**:
-  - `step()`: Update camera position to follow tracked object
-  - `_rectangle_intersects_surface(rect)`: Check if an area is visible
-  - `_world_to_surface(pos)`: Convert world coordinates to screen coordinates
-  - `start_drawing_new_frame()`: Clear screen for new render
-  - `draw_pixel(color, transparency, pos)`: Draw single pixel with alpha
-  - `draw_circle(color, center, radius)`: Draw filled circle
-  - `draw_polygon(color, points)`: Draw filled polygon
-  - `draw_line(color, start, end, thickness)`: Draw line with width
-  - `draw_hairline(color, start, end)`: Draw single-pixel width line
-  - `draw_text(text, pos, font, color)`: Render text
-
-### Helper Functions
-- `_get_enclosing_rect(points)`: Calculate bounding box for set of points
-
-## main.py
-Entry point for the game with initialization and main loop.
-
-
-### main()
-- **Purpose**: Initialize and run the game
-- **Key Operations**:
-  - Initialize Pygame systems
-  - Show menu and get game options
-  - Create universe with planets and players
-  - Set up cameras for each player
-  - Run main game loop processing input, physics, and rendering
-  - Handle game-over condition
-  - Clean up and exit
-
-### show_menu(screen, options, font)
-- **Purpose**: Display and handle the main menu
-- **Key Operations**:
-  - Render menu title and options
-  - Handle keyboard navigation
-  - Toggle option values
-  - Return updated options when player presses Enter
-
-
-## physics.py
-Module implementing the core physics engine and base classes for physical objects.
-
-### Pos
-- **Purpose**: Represents an object with a position in 2D space
-- **Key Properties**:
-  - `__pos`: Vector representing (x, y) position (private)
-- **Key Methods**:
-  - `_shift(delta)`: Move position by a vector
-  - `pos_relative_to(other)`: Calculate position relative to another object
-  - `distance_squared_to(other)`: Calculate squared distance (optimization)
-  - `distance_to(other)`: Calculate distance to another position
-
-### PosVel
-*Extends: Pos*
-- **Purpose**: Represents an object with both position and velocity
-- **Key Properties**:
-  - `__vel`: Velocity vector (private)
-- **Key Methods**:
-  - `step(dt)`: Update position based on velocity and time step
-  - `_add_vel(vel)`: Add to current velocity
-  - `vel_relative_to(other)`: Calculate velocity relative to another object
-  - `_new_origin_and_only_use_this_if_you_really_know_what_you_are_doing()`: Static method to create origin point
-
-### Particle
-*Extends: PosVel*
-- **Purpose**: Visual effects for explosions, thrusters, etc.
-- **Key Properties**:
-  - `_base_color`: Particle color
-  - `_lifetime`: Remaining display time
-  - `_max_lifetime`: Total display time
-- **Key Methods**:
-  - `step_and_survives(dt)`: Update and check if particle is still active
-  - `draw(camera)`: Render particle with fading transparency
-
-### Body
-*Extends: PosVel*
-- **Purpose**: Represents a physical body with mass and forces
-- **Key Properties**:
-  - `mass`: Object's mass, affects gravitational interactions
-- **Key Methods**:
-  - `add_impulse(impulse)`: Add instantaneous force effect
-  - `apply_force(force, dt)`: Apply continuous force over time
-  - `gravitational_force(other)`: Calculate gravitational pull from another body
-  - `draw(camera)`: Abstract method implemented by subclasses
-
-### Disk
-*Extends: Body*
-- **Purpose**: Represents a circular object with collision properties
-- **Key Properties**:
-  - `radius`: Size of the disk
-  - `__radius_squared`: Cached square of radius for optimization
-  - `color`: Display color
-- **Key Methods**:
-  - `draw(camera)`: Render disk as circle
-  - `intersects_disk(other)`: Detect collision with another disk
-  - `bounce_disks(other)`: Handle collision physics between two disks
-  - `bounce_off_of_disk(other)`: Specialized collision for static objects
-
-
-# Important relations
-
-
-## Class Hierarchies
-
-- **Pos**: Base class for objects with position
-    - **Camera**: Manages viewport and rendering
-    - **PosVel**: Extends Pos with velocity
-        - **Particle**: Extends PosVel for visual effects
-        - **Disk**: Extends Body with circular shape and radius
-            - **Bullet**: What Ships shoot
-                - **Flare**: Slow moving Bullet with specific behavior
-                - **Rocket**: Type of Bullet with specific behavior
-                    - **Missile**: Another type of Bullet with different behavior
-            - **Star**: Stationary celestial body
-            - **Planet**: Movable celestial body
-            - **Ship**: Base class for ships
-                - **PlayerShip**: Player-controlled ship
-                - **BulletEnemy**: AI-controlled ship
-                    - **RocketEnemy**: Enemy ship that fires rockets
-                    - **MissileEnemy**: Enemy ship that fires missiles
-                    - **MarkovEnemy**: Advanced enemy AI using Markov chains
-
-
-
-## How thrusters work
-
-### PlayerShip
-
-- `handle_input` gets called. This modifies `self.thrust_state` and calls `increment_rot_counters`
-
-- `increment_rot_counters` increments self.turn_L/R and self.turn_back_L/R.
-
-- `step` calls `do_rotation_for_player`
-
-- `do_rotation_for_player` checks `self.turn_L/R` and `self.turn_back_L/R` and activates `self.rotation_state` accordingly.
-
-- `step` two classes up applies force based on `self.rotation_state` and `self.thrust_state`.
-
-
-### BulletEnemy
-
-- One of the `_execute_...` methods is called. This returns a `desired_direction` and a `thrust_state`.
-
-- `_match` transforms the `desired_direction` into a `rotation_state` using `calculate_rotation`.
-
-- TODO: finish this.
-
-
-
-
-## Key Interactions
-- **Universe** here gravity, bounces, bullet interactions and more are handled
-- **Ship** creates **Bullet** objects when firing
-- **Planet** objects exert gravitational forces on **Ship** and other **Planet** objects
+# Mechanics in numbers
+- Player: 4000 delta-v, ~250 acceleration. Enemies have much bigger tanks.
+- Repairs: 0.5 hull/s per crew inside, 2 hull/s per crew on EVA (EVA also restores structure). Only with the engine off
+  and no hits in the last second.
+- EVA: grip drains when acceleration > 60 or spin > 140°/s. A short tap is survivable, a full burn isn't.
+  A hit kills each crew member on the hull with probability 0.3.
+- Docking: within 45 of the station's hull and slower than 40 relative to it.
