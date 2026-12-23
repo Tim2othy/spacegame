@@ -215,18 +215,23 @@ def _make_nebula(rng: random.Random, size: int) -> Surface:
 _panel_cache: dict[tuple[int, int], Surface] = {}
 
 
-def draw_panel(surface: Surface, rect: Rect, title: str | None = None, *, accent: Color = PANEL_BORDER) -> None:
-    """Draw a translucent sci-fi panel with clipped corners and an optional title tab."""
-    key = (rect.width, rect.height)
+def panel_background(size: tuple[int, int]) -> Surface:
+    """Return a (cached) translucent dark background with clipped corners."""
+    key = (int(size[0]), int(size[1]))
     bg = _panel_cache.get(key)
     if bg is None:
         bg = Surface(key, pygame.SRCALPHA)
-        c = 10
         w, h = key
+        c = min(10, w // 4, h // 4)
         shape = [(c, 0), (w - 1, 0), (w - 1, h - 1 - c), (w - 1 - c, h - 1), (0, h - 1), (0, c)]
         pygame.draw.polygon(bg, PANEL_BG, shape)
         _panel_cache[key] = bg
-    surface.blit(bg, rect.topleft)
+    return bg
+
+
+def draw_panel(surface: Surface, rect: Rect, title: str | None = None, *, accent: Color = PANEL_BORDER) -> None:
+    """Draw a translucent sci-fi panel with clipped corners and an optional title tab."""
+    surface.blit(panel_background(rect.size), rect.topleft)
     c = 10
     x, y, w, h = rect.x, rect.y, rect.width, rect.height
     right, bottom = x + w - 1, y + h - 1

@@ -6,9 +6,11 @@ You can play the game in the web [here](https://tim2othy.github.io/spacegame/bui
 I'd recommend playing it locally, as then there are many more features and it runs smoother.
 
 ## How to Play
-The start menu picks the mode, fire control, system size, players, steering and keyboard layout.
+Quick start: click LAUNCH (or press Enter), then hold the up arrow to fly away from the station. Left/right turn the ship.
 
-- **Career**: start docked at Haven. Take contracts at stations, earn credits, upgrade the ship.
+The start menu picks the mode, fire control, system size, players, steering and keyboard layout (click a setting to change it).
+
+- **Career**: start docked at Haven. Click a contract or upgrade in the station menu (or press its number), earn credits, upgrade the ship.
 - **Skirmish**: just you against a few pirates.
 - **Fire control** changes the whole game:
     - *Auto-aim*: the turret computes the lead and fires by itself (fire key toggles "weapons free"). You fly, dodge and manage the crew.
@@ -18,7 +20,7 @@ Press F1 in game for the full help.
 
 ### Controls
 
-| Action | Arrows | Dvorak | WASD (player 2) |
+| Action | Arrows (default) | Dvorak | WASD (player 2) |
 | --- | --- | --- | --- |
 | Move / turn | arrow keys | C D R N | W A S D |
 | Fire (auto: toggle weapons free) | Return | O | Space |
@@ -29,7 +31,9 @@ Press F1 in game for the full help.
 | Autopilot: match velocity with target | J | P | F |
 | Next target | K or Tab | Y or Tab | T |
 
-Mouse wheel or `-` `=` zoom, F2 pauses, number keys pick contracts and upgrades while docked, Esc returns to the menu.
+Mouse wheel or `-` `=` zoom, F2 pauses, click (or number keys) picks contracts and upgrades while docked, Esc returns to the menu.
+
+Enemies have exactly the same ship and weapons as you.
 
 ### How space works here
 - No friction. You keep your velocity until you burn against it.

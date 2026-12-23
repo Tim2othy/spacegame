@@ -77,28 +77,40 @@ class Game:
             self._say(f"Autopilot: matching velocity with {target.name}.", g.HUD_CYAN)
 
     def _station_key(self, digit: int) -> None:
+        """Pick a station-menu line by number key, for the first docked player."""
         for player, _, _ in self.views:
-            station = player.docked_to
-            if not isinstance(station, Station) or player.career is None or not self.options.career:
-                continue
-            career = player.career
-            if digit == 0:
-                abandoned = career.abandon()
-                if abandoned is not None:
-                    self._say(f"Contract abandoned: {abandoned.title}", g.HUD_WARN)
-            elif digit <= len(station.offers):
-                self._say(self.director.accept(player, station, digit - 1), g.HUD_GOLD)
-            else:
-                message = career.buy(digit - len(station.offers) - 1)
-                if message:
-                    self._say(message, g.HUD_GOLD)
-            return
+            if self._station_action(player, digit):
+                return
+
+    def _station_action(self, player: PlayerShip, number: int) -> bool:
+        """Pick line `number` of the station menu (0 = abandon contract). Returns whether `player` is docked."""
+        station = player.docked_to
+        if not isinstance(station, Station) or player.career is None or not self.options.career:
+            return False
+        career = player.career
+        if number == 0:
+            abandoned = career.abandon()
+            if abandoned is not None:
+                self._say(f"Contract abandoned: {abandoned.title}", g.HUD_WARN)
+        elif number <= len(station.offers):
+            self._say(self.director.accept(player, station, number - 1), g.HUD_GOLD)
+        else:
+            message = career.buy(number - len(station.offers) - 1)
+            if message:
+                self._say(message, g.HUD_GOLD)
+        return True
 
     def handle_event(self, event: pygame.event.Event) -> None:  # noqa: C901, PLR0912
         """React to a single pygame event."""
         if event.type == pygame.MOUSEWHEEL:
             for _, camera, _ in self.views:
                 camera.adjust_zoom_bias(-ZOOM_STEP * event.y)
+            return
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for player, _, hud in self.views:
+                number = hud.button_at(event.pos)
+                if number is not None:
+                    self._station_action(player, number)
             return
         if event.type != pygame.KEYDOWN:
             return

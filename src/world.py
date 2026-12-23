@@ -23,7 +23,7 @@ from ship import (
     ShipInputAbsolute,
     ShipInputTank,
 )
-from stations import Station, dock
+from stations import STATION_RADIUS, Station, dock
 from universe import Universe
 from weapons import FireControl
 
@@ -31,6 +31,9 @@ if TYPE_CHECKING:
     from physics import Disk, PosVel
 
 STATION_NAMES = ["Haven", "Kepler Outpost", "Tycho Depot"]
+STATION_CLEARANCE = 120  # Gap between a station's hull and its planet's surface
+PIRATE_SENSOR_RANGE = 9000  # How far pirates notice you (times the system's scale)
+NEST_MIN_DISTANCE = 1.3 * PIRATE_SENSOR_RANGE  # Pirate nests start out of sensor range of home
 STATION_DISTANCES = [14_000, 45_000, 100_000]  # Desired distance from the star (scaled down in small systems)
 OFFERS_PER_STATION = 3
 MAX_ENEMIES = 6
@@ -56,7 +59,7 @@ class GameOptions:
     small: bool = False
     splitscreen: bool = False
     use_tank_controls: bool = True
-    use_dvorak: bool = True
+    use_dvorak: bool = False
     invincible: bool = False
 
     @property
@@ -102,7 +105,7 @@ class Director:
             relative_pos=offset,
             target_ship=target,
             anchor=anchor,
-            sensor_range=sensor_range if sensor_range is not None else 9000 * self.scale,
+            sensor_range=sensor_range if sensor_range is not None else PIRATE_SENSOR_RANGE * self.scale,
             fire_control=self.options.fire_control,
         )
         return self.universe.add_enemy(config, enemy_type, relative_to=anchor)
@@ -249,7 +252,8 @@ def build_world(options: GameOptions) -> tuple[Universe, list[PlayerShip], Direc
     for i, (name, distance) in enumerate(zip(STATION_NAMES, STATION_DISTANCES, strict=False)):
         free = [p for p in planets if p not in {s.host for s in stations}]
         host = min(free, key=lambda p: abs(p.distance_to(star) - distance * star_size / 3000))
-        station = Station(host, orbit_radius=host.radius * 1.7, phase=random.uniform(0, 360), name=name, is_home=i == 0)
+        orbit_radius = max(host.radius * 1.7, host.radius + STATION_RADIUS + STATION_CLEARANCE)
+        station = Station(host, orbit_radius=orbit_radius, phase=random.uniform(0, 360), name=name, is_home=i == 0)
         stations.append(universe.add_station(station))
     home = stations[0]
 
@@ -274,23 +278,25 @@ def build_world(options: GameOptions) -> tuple[Universe, list[PlayerShip], Direc
         player = universe.add_player(config, relative_to=home)
         player.angle = 90 + 180 * i
         dock(player, home)
-        player.undock_cooldown = 0.5
+        player.undock_cooldown = 0.0  # Pressing forward flies off right away
         player.invincible = options.invincible
         player.career = Career(player)
         players.append(player)
+    universe.apply_attachments()  # Sit on the station's outer side, facing open space
 
     director = Director(universe, players, options)
 
     if options.career:
-        # A couple of pirate nests at neutral planets, far from home
+        # A couple of pirate nests at neutral planets, far enough from home that you don't start under fire
         neutral = sorted(director._neutral_planets(), key=lambda p: p.distance_to(home))  # noqa: SLF001
-        for site in neutral[2 : 2 + 2]:
+        far = [p for p in neutral if p.distance_to(home) > NEST_MIN_DISTANCE * scale] or neutral[-1:]
+        for site in far[:2]:
             for _ in range(random.choice([1, 2])):
                 offset = Vec2(0, 0)
                 offset.from_polar((site.radius + random.uniform(900, 1600) * scale, random.uniform(0, 360)))
                 director._spawn_enemy(site, offset, random.choice(players))  # noqa: SLF001
         director.refresh_offers()
-        universe.say(f"Welcome to {home.name}. Pick a contract with the number keys.", graphics.HUD_CYAN)
+        universe.say(f"Welcome to {home.name}. Click a contract to accept it, or just fly off.", graphics.HUD_CYAN)
     else:
         enemy_types: list[type[BulletEnemy]] = [BulletEnemy, RocketEnemy, MissileEnemy]
         if not options.small:

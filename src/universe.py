@@ -43,6 +43,7 @@ ORBIT_GAP = 1.15  # Minimum spacing between neighbouring orbits, relative to the
 STATION_FRAME_RANGE = 4000.0  # Near a station, speeds are shown relative to it
 CREW_RESCUE_DISTANCE = 25.0
 CREW_RESCUE_SPEED = 40.0
+DOCK_SLOT_ANGLES = (0.0, 40.0, -40.0, 80.0, -80.0)  # Where docked ships sit, relative to "away from the planet"
 CREW_RESCUE_MIN_AGE = 1.5  # Someone who was just thrown off can't be "rescued" in the same instant
 KILL_BOUNTY = 60
 OWN_BULLET_GRACE = 0.5  # Seconds before a ship can be hit by its own bullets
@@ -585,14 +586,26 @@ class Universe:
                 ship.max_repair_health = min(ship.max_health, ship.max_repair_health + STATION_REPAIR_RATE * dt)
                 ship.health = min(ship.max_repair_health, ship.health + STATION_REPAIR_RATE * dt)
 
-    def _apply_attachments(self) -> None:
+    def apply_attachments(self) -> None:
         """Rigidly attach docked/towed ships. Stations first, then things attached to ships."""
         attached = [s for s in chain(self._player_ships, self._friendly_ships) if s.docked_to is not None]
         attached.sort(key=lambda s: 0 if isinstance(s.docked_to, Station) else 1)
+        slots: dict[Station, int] = {}
         for ship in attached:
             anchor = ship.docked_to
             if anchor is None:
                 continue
+            if isinstance(anchor, Station):
+                # Docked ships sit on the station's outer side, nose pointing away from the planet it orbits,
+                # so "forward" always undocks into open space.
+                slot = slots.get(anchor, 0)
+                slots[anchor] = slot + 1
+                outward = anchor.pos_relative_to(anchor.host)
+                outward = outward.normalize() if outward != Vec2(0, 0) else Vec2(1, 0)
+                direction = outward.rotate(DOCK_SLOT_ANGLES[slot % len(DOCK_SLOT_ANGLES)])
+                ship.dock_offset = direction * (anchor.radius + ship.radius + 6)
+                ship.angle = math.degrees(math.atan2(direction.y, direction.x))
+                ship.angular_velocity = 0.0
             ship._snap_to(anchor, ship.dock_offset, Vec2(0, 0))  # noqa: SLF001
 
     def _spawn_floating_crew(self) -> None:
@@ -746,7 +759,7 @@ class Universe:
                 self.say(f"{player.name}'s ship was destroyed.", graphics.HUD_BAD)
             player.crew.remove_dead()
 
-        self._apply_attachments()
+        self.apply_attachments()
 
     # -- effects ----------------------------------------------------------------
     def create_particles_on_disk(self, disk: Disk, projected_from: Pos, n: int, color: Color, blast_vel: float) -> None:

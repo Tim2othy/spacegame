@@ -88,4 +88,6 @@ Every ship ends up with a `rotation_state` and a `thrust_state`; `Mover.step` tu
   and no hits in the last second.
 - EVA: grip drains when acceleration > 60 or spin > 140°/s. A short tap is survivable, a full burn isn't.
   A hit kills each crew member on the hull with probability 0.3.
-- Docking: within 45 of the station's hull and slower than 40 relative to it.
+- Docking: within 45 of the station's hull and slower than 40 relative to it. Docked ships sit on the station's outer
+  side, nose away from its planet, so "forward" always undocks into open space.
+- Enemies have the same hull and weapons as the player. Pirate nests start out of sensor range of home.

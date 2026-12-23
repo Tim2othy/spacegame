@@ -10,6 +10,11 @@ from ship import PlayerConfig, PlayerShip
 from universe import Planet, PlanetConfig, Universe
 
 
+@pytest.fixture(autouse=True)
+def _seed() -> None:
+    random.seed(2024)  # Planet generation is random; keep these tests deterministic
+
+
 def test_mutual_bounce(monkeypatch: pytest.MonkeyPatch) -> None:
     # Two planets
     #  o   -->        <--  O

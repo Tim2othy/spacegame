@@ -130,6 +130,7 @@ class Hud:
         self.minimap_camera = Camera(self.surface.subsurface(self.minimap_rect), player)
         self.log = MessageLog()
         self.show_help = False
+        self.menu_buttons: list[tuple[Rect, int]] = []  # Clickable station-menu rows: (rect on our surface, number)
         self._trajectory: list[Vec2] = []
         self._trajectory_frame: Disk | None = None
         self._trajectory_impact = False
@@ -247,6 +248,7 @@ class Hud:
         self._draw_warnings()
         w, h = self.surface.get_size()
         self.log.draw(self.surface, Vec2(16, h - (122 if not self.compact else 150)), self.text)
+        self.menu_buttons = []
         if isinstance(self.player.docked_to, Station) and self.player.career is not None and self.options.career:
             self._draw_station_menu(self.player.docked_to)
         g.blit_text(self.surface, f"{fps:.0f} fps", (w - 10, h - 8), 12, g.HUD_MUTED, anchor="bottomright")
@@ -662,14 +664,15 @@ class Hud:
             if contract.bonus and contract.bonus_time is not None:
                 left = contract.bonus_time - contract.elapsed
                 info += f"   bonus {g.format_time(left)}" if left > 0 else "   bonus missed"
-            info += f"   {contract.payout()} cr"
+            info += f"   pays {contract.payout()} cr"
             g.blit_text(self.surface, info, (x0, rect.bottom - 22), t, g.HUD_MUTED)
             if contract.kind == ContractKind.RESCUE and contract.pickup is not None and not contract.cargo_aboard:
                 o2 = contract.pickup.life_support or 0
-                g.blit_text(self.surface, f"O2 {g.format_time(o2)}", (rect.right - 12, rect.y + 6), t, g.HUD_WARN,
+                g.blit_text(self.surface, f"O2 {g.format_time(o2)}", (rect.right - 12, rect.bottom - 40), t, g.HUD_WARN,
                             anchor="topright")  # fmt: skip
         if career is not None and self.options.career:
-            g.blit_text(self.surface, f"{career.credits} cr", (rect.right - 12, rect.bottom - 22), t, g.HUD_GOLD,
+            # The wallet sits in the title bar, out of the way of the contract details
+            g.blit_text(self.surface, f"{career.credits} cr", (rect.right - 12, rect.y + 5), t, g.HUD_GOLD,
                         anchor="topright", bold=True)  # fmt: skip
 
     def _draw_minimap(self) -> None:  # noqa: C901, PLR0912
@@ -754,10 +757,19 @@ class Hud:
             warnings.append(("HULL CRITICAL", g.HUD_BAD))
         if not p.alive:
             warnings.append(("SHIP DESTROYED", g.HUD_BAD))
+        if isinstance(p.docked_to, Station):
+            hint = f"Press {keys['up']} to undock and fly"
+            if p.career is not None and self.options.career:
+                hint += "   //   click a contract or upgrade"
+            warnings.append((hint + "   //   F1 help", g.HUD_CYAN))
         w, _ = self.surface.get_size()
         y = 14
         for text, color in warnings:
-            g.blit_text(self.surface, text, (w / 2, y), self.text + 3, color, bold=True, anchor="midtop")
+            size = self.text + 3
+            backing = Rect(0, 0, g.font(size, bold=True).size(text)[0] + 24, size + 8)
+            backing.midtop = (round(w / 2), y - 4)
+            self.surface.blit(g.panel_background(backing.size), backing)
+            g.blit_text(self.surface, text, (w / 2, y), size, color, bold=True, anchor="midtop")
             y += self.text + 10
 
     def _draw_station_menu(self, station: Station) -> None:
@@ -777,9 +789,11 @@ class Hud:
         y += 20
         for i, offer in enumerate(offers):
             color = g.HUD_TEXT if career.contract is None else g.HUD_MUTED
+            self._menu_button(rect, y, i + 1)
             g.blit_text(self.surface, f"[{i + 1}] {offer.summary()}", (x0, y), t, color)
             y += 21
         if career.contract is not None:
+            self._menu_button(rect, y, 0)
             g.blit_text(self.surface, f"[0] abandon: {career.contract.title}", (x0, y), t - 1, g.HUD_WARN)
         y += 26
         g.blit_text(self.surface, "SHIPYARD", (x0, y), t - 1, g.HUD_MUTED, bold=True)
@@ -791,12 +805,30 @@ class Hud:
             affordable = price is not None and price <= career.credits
             color = g.HUD_TEXT if affordable else g.HUD_MUTED
             price_text = f"{price} cr" if price is not None else "-"
+            self._menu_button(rect, y, key)
             g.blit_text(self.surface, f"[{key}] {label}", (x0, y), t, color)
             g.blit_text(self.surface, price_text, (rect.right - 16, y), t, color, anchor="topright")
             y += 21
         keys = self.player.ship_input.bindings.describe()
-        g.blit_text(self.surface, f"Thrust ({keys['up']}/{keys['down']}) to undock", (x0, rect.bottom - 22), t - 2,
-                    g.HUD_MUTED)  # fmt: skip
+        g.blit_text(self.surface, f"Click a line or press its number.   {keys['up']}: undock", (x0, rect.bottom - 22),
+                    t - 2, g.HUD_MUTED)  # fmt: skip
+
+    def _mouse_pos(self) -> Vec2:
+        """Mouse position on our (possibly splitscreen) surface."""
+        return Vec2(pygame.mouse.get_pos()) - Vec2(self.surface.get_abs_offset())
+
+    def _menu_button(self, panel: Rect, y: float, number: int) -> None:
+        """Register a clickable station-menu row at height `y` and highlight it under the mouse."""
+        row = Rect(panel.x + 6, y - 3, panel.width - 12, 21)
+        self.menu_buttons.append((row, number))
+        if row.collidepoint(self._mouse_pos()):
+            pygame.draw.rect(self.surface, (20, 50, 70), row)
+            pygame.draw.rect(self.surface, g.HUD_CYAN, (row.x, row.y, 3, row.height))
+
+    def button_at(self, screen_pos: tuple[int, int]) -> int | None:
+        """Return the station-menu number under `screen_pos` (screen coordinates), if any."""
+        local = Vec2(screen_pos) - Vec2(self.surface.get_abs_offset())
+        return next((number for row, number in self.menu_buttons if row.collidepoint(local)), None)
 
     def _draw_help(self) -> None:
         w, h = self.surface.get_size()

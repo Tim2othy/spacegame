@@ -47,14 +47,11 @@ COCKPIT_COLOR = Color(120, 210, 255)
 # Make sure these are all positive and finite
 BULLET_RATE_OF_FIRE = 0.08
 TURRET_RATE_OF_FIRE = 0.14  # Auto turrets fire a bit slower than a manual gun, but they hit
-ENEMY_TURRET_RATE_OF_FIRE = 0.6
-ENEMY_GUN_RATE_OF_FIRE = 0.6  # Enemy pilots aim well, so they shoot as rarely as their turrets do
 ROCKET_RATE_OF_FIRE = 0.6
 MISSILE_RATE_OF_FIRE = 3.5
 FLARE_RATE_OF_FIRE = 4.0
 
 TURRET_SPREAD = 0.45  # Degrees of random dispersion for auto turrets. Range matters!
-ENEMY_TURRET_SPREAD = 0.9
 
 FLARE_MEAN_RELEASE_SPEED = 140
 FLARE_SD_RELEASE_SPEED = 35.0
@@ -134,10 +131,11 @@ class Ship(Mover):
     # Class configuration
     _SHIP_COLOR = BULLET_ENEMY_COLOR
     _PROJECTILE_COLOR: Color | None = ENEMY_BULLET_COLOR
-    _SHIP_GUN_COOLDOWN = ENEMY_GUN_RATE_OF_FIRE
-    _SHIP_GUN_SPREAD = ENEMY_TURRET_SPREAD
-    _TURRET_COOLDOWN = ENEMY_TURRET_RATE_OF_FIRE
-    _TURRET_SPREAD = ENEMY_TURRET_SPREAD
+    # Enemies and players have the same weapons: a fair fight.
+    _SHIP_GUN_COOLDOWN = BULLET_RATE_OF_FIRE
+    _SHIP_GUN_SPREAD = 0.0
+    _TURRET_COOLDOWN = TURRET_RATE_OF_FIRE
+    _TURRET_SPREAD = TURRET_SPREAD
     _SHIP_PROJECTILE_SPEED = BULLET_RELEASE_SPEED
     _NEEDS_FIRING_SOLUTION = True  # Homing weapons can be fired without a perfect solution
     THRUST = 1050000
@@ -641,10 +639,6 @@ class PlayerShip(Ship):
     # Class configuration
     _SHIP_COLOR = PLAYER_COLOR
     _PROJECTILE_COLOR = PLAYER_BULLET_COLOR
-    _SHIP_GUN_COOLDOWN = BULLET_RATE_OF_FIRE
-    _SHIP_GUN_SPREAD = 0.0
-    _TURRET_COOLDOWN = TURRET_RATE_OF_FIRE
-    _TURRET_SPREAD = TURRET_SPREAD
 
     def __init__(self, relative_to: PosVel, config: PlayerConfig) -> None:
         """Create a new player-spaceship."""
