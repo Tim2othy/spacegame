@@ -23,11 +23,11 @@ SCREEN_SIZE = pygame.math.Vector2(1700, 1000)
 MINIMAP_SIZE = pygame.math.Vector2(200, 200)
 
 MIN_ZOOM = 0.04
-MAX_ZOOM = 0.9  # not really being used yet
+MAX_ZOOM = 1.1
 # These three parameters influence the main camera zoom, for the explanation asume the sun is the closest object
-ZOOM_POWER = 0.97  # Smaller -> when zooming out, the sun gains screen distance more slowly, also zoom out more slow
-ZOOM_ADD = 200  # Larger -> When very zoomed in the screen distance to sun will be smaller
-ZOOM_MULTI = 500  # Smaller -> Everything is zoomed out more
+ZOOM_POWER = 0.78  # Smaller -> when zooming out, the sun gains screen distance more slowly, also zoom out more slow
+ZOOM_ADD = 210  # Larger -> When very zoomed in the screen distance to sun will be smaller
+ZOOM_MULTI = 120  # Smaller -> Everything is zoomed out more
 
 MAX_CAMERA_SHIFT = 5
 
@@ -42,10 +42,11 @@ def cap_vector_length(vector: Vec2, max_length: float) -> Vec2:
 class Camera(Pos):
     """A camera with dynamic position and zoom, drawing to a fixed Surface."""
 
+    SCREEN_DISTANCE = SCREEN_SIZE[0] / 2
+
     def __init__(self, surface: pygame.Surface, tracking: PosVel) -> None:
         """Construct a new camera, tracking a fixed object.
 
-        Raises a ValueError if `zoom` is not finite and strictly positive.
         Higher `zoom` = Fewer objects fit on screen,
         `zoom`==1 corresponds to 1 pixel per unit.
 
@@ -69,20 +70,25 @@ class Camera(Pos):
         dist =  600 and zoom =  0.3
         dist = 2500 and zoom =  0.15
         """
+        viewing_distance = self.SCREEN_DISTANCE / self.zoom
+
         if self.nearest_object is None:
             new_zoom = 1
         else:
             dist = self._tracking.pos_relative_to(self.nearest_object).length()
             speed = self._tracking.vel_relative_to(self.nearest_object).length()
-            average = dist + speed * 0.2
-            zoom_value = average**ZOOM_POWER + ZOOM_ADD
-            # Inverse relationship produces sensible zooming
-            new_zoom = ZOOM_MULTI / zoom_value
-            # Prevent tiny zoom values, giant zoom values are prevented by "+ ZOOM_ADD" above
+            average = dist + speed * 0.0
+
+            goal_distance = self.SCREEN_DISTANCE / ZOOM_MULTI * (average**ZOOM_POWER + ZOOM_ADD)
+            new_zoom = self.SCREEN_DISTANCE / goal_distance
+
             new_zoom = max(MIN_ZOOM, new_zoom)
+            new_zoom = min(MAX_ZOOM, new_zoom)
 
         self.zoom *= 0.9
         self.zoom += 0.1 * new_zoom
+
+        self.zoom = new_zoom
 
     def _update_midpoint(self) -> None:
         """Update the midpoint that the camera is centered on."""

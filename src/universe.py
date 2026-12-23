@@ -140,19 +140,19 @@ class Universe:
     @staticmethod
     def from_options(options: UniverseOptions) -> tuple[Universe, list[PlayerShip]]:
         """Create a universe from `options`."""
-        star_size = 300 if options.small else 3000
-        num_planets = 20 if options.small else 30
+        star_size = 50 if options.small else 3000
+        num_planets = 0 if options.small else 30
 
         # (This is a class-variable)
         ShipInput = ShipInputTank if options.use_tank_controls else ShipInputAbsolute
 
         universe = Universe(star_size, 1000)
         player_input = ShipInput.dvorak() if options.use_dvorak else ShipInput.arrows()
-        player_pos = 2 * Vec2(star_size + 100, star_size + 100)
+        player_pos = Vec2(1700, 0)
         player_ships = [universe.add_player(PlayerConfig(relative_pos=player_pos, ship_input=player_input))]
 
         if options.splitscreen:
-            second_config = PlayerConfig(relative_pos=Vec2(100, 0), ship_input=ShipInput.wasd())
+            second_config = PlayerConfig(relative_pos=Vec2(500, 0), ship_input=ShipInput.wasd())
             # TODO: fix color for second player color=Color("darkred")
             second_player = universe.add_player(second_config, relative_to=player_ships[0])
             player_ships.append(second_player)
@@ -165,6 +165,7 @@ class Universe:
         if not options.small:
             spawn_weights = [0.4, 0.3, 0.3]
             enemies.append(random.choices([BulletEnemy, RocketEnemy, MissileEnemy], spawn_weights)[0])
+        enemies = []
 
         for enemy in enemies:
             random_radius = random.uniform(star_size * 3 + 100, star_size * 7 + 100)
