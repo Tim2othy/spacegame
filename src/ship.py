@@ -759,10 +759,10 @@ class BulletEnemy(Ship):
         """Find and store the closest enemy from the provided list."""
         self.closest_object = None
         self.closest_object_distance = float("inf")
-        dist = self.distance_squared_to(star)
-        if dist < self.closest_object_distance:
+        # In universes without a star, `star` is just the origin.
+        if isinstance(star, Disk):
             self.closest_object = star
-            self.closest_object_distance = dist
+            self.closest_object_distance = self.distance_squared_to(star)
 
         for planet in close_planets:
             dist = self.distance_squared_to(planet)
@@ -827,8 +827,8 @@ class EnemyAI(BasicAI):
         self.ship.shooting = self.can_see_target and self.ship.target.health > 0 and self.ship.target.targetable
 
         self._match()
-        self.ship.rotation_state = self.ship.calculate_rotation(self.desired_direction)
         self._avoid()
+        self.ship.rotation_state = self.ship.calculate_rotation(self.desired_direction)
 
     def _match(self) -> None:
         """Match current state bools to behavior."""
@@ -903,13 +903,21 @@ class EnemyAI(BasicAI):
         return ThrustState.NONE
 
     def _avoid(self) -> None:
+        """Turn and thrust away from the closest object, if the ship's about to crash into it."""
         obj = self.ship.closest_object
-        if obj is not None:
-            delta_obj = obj.pos_relative_to(self.ship)
-            delta_obj_vel = obj.vel_relative_to(self.ship)
-
-            object_angle = math.degrees(math.atan2(delta_obj.y, delta_obj.x))
-            object_vel_angle = math.degrees(math.atan2(delta_obj_vel.y, delta_obj_vel.x))
-            if abs(object_vel_angle - object_angle) < 1:
-                self.desired_direction = delta_obj.rotate(120)
-                self.ship.thrust_state = ThrustState.FORWARD
+        if obj is None:
+            return
+        delta = obj.pos_relative_to(self.ship)
+        vel = self.ship.vel_relative_to(obj)
+        distance, speed = delta.length(), vel.length()
+        if distance == 0 or speed == 0:
+            return
+        closing_speed = vel.dot(delta) / distance
+        gap = distance - obj.radius - self.ship.radius
+        # How far from the object's center would the ship fly by, without gravity?
+        miss_distance = abs(vel.cross(delta)) / speed
+        is_on_course = miss_distance < obj.radius * 1.3 + 100
+        is_close = gap < closing_speed**2 / 300 + 300
+        if closing_speed > 0 and is_on_course and is_close:
+            self.desired_direction = -delta
+            self.ship.thrust_state = self._thrust_towards(-delta)

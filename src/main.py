@@ -58,7 +58,7 @@ OPTION_TEXTS = {
         "Tank controls",
         "On: Two keys turn the ship, two are for its engines. Off: Press the direction you want to fly to.",
     ),
-    "hazards": ("Hazards", "Space isn't empty. Expect more than planets to be in your way."),
+    "hazards": ("Hazards", "Asteroids, black holes, wormholes, nebulae to hide in, and solar flares to hide from."),
     "sound": ("Sound", "Pew pew. (In space, only you can hear it.)"),
 }
 """Name and description of each of the fields of `UniverseOptions`."""

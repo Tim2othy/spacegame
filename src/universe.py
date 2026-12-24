@@ -413,6 +413,12 @@ class Universe:
 
         # Bounce ships. They're sorted by their left edge, so once one ship starts to the right of where another ends,
         # all the ones after it do, too.
+        body_grid: SpatialGrid[Body] = SpatialGrid(
+            self.__star, 300, max((ship.radius for ship in ships), default=0) + BOUNCE_LEEWAY
+        )
+        for body in self.bodies:
+            body_grid.insert(body)
+
         edges = [(ship.pos_relative_to(self.__star).x - ship.radius, ix, ship) for ix, ship in enumerate(ships)]
         edges.sort()
         for ix, (left_edge, _, ship) in enumerate(edges):
@@ -443,7 +449,7 @@ class Universe:
                     self.create_particles_on_disk(self.__star, ship, 25, ship.color, 100)
                     self.events.emit(ShipBounced(ship, self.__star, damage))
 
-            for body in self.bodies:
+            for body in body_grid.near(ship):
                 damage = ship.bounce_disks(body)
                 if damage is not None:
                     self.create_particles_on_disk(body, ship, 10, ship.color, 100)
