@@ -59,8 +59,10 @@ ORBIT_CORRELATION_FACTOR = 0.05
 ORBIT_CLEARANCE = 1.5  # How many of its radii a planet stays away from its neighbors' orbits
 GRID_COLOR = Color("darkgreen")
 RADIAL_LINE_SPACING = 1500
-MAX_PARTICLES = 1500
+MAX_PARTICLES = 800
+PROJECTILE_DRAW_MARGIN = 400.0  # In worldspace. Some projectiles draw long tracers
 INTERCEPTION_RADIUS = 10.0
+BOUNCE_LEEWAY = 50.0
 EXPLOSION_PUSH = 150.0
 
 
@@ -409,9 +411,15 @@ class Universe:
         """Run all bounce-interactions within `self`."""
         ships: Sequence[Ship] = [*self._player_ships, *self._enemy_ships]
 
-        # Bounce ships
-        for ix, ship in enumerate(ships):
-            for other_ship in ships[ix + 1 :]:
+        # Bounce ships. They're sorted by their left edge, so once one ship starts to the right of where another ends,
+        # all the ones after it do, too.
+        edges = [(ship.pos_relative_to(self.__star).x - ship.radius, ix, ship) for ix, ship in enumerate(ships)]
+        edges.sort()
+        for ix, (left_edge, _, ship) in enumerate(edges):
+            for other_left_edge, _, other_ship in edges[ix + 1 :]:
+                # Bouncing shifts ships a bit, hence the leeway
+                if other_left_edge > left_edge + 2 * ship.radius + BOUNCE_LEEWAY:
+                    break
                 damage = ship.bounce_disks(other_ship)
                 if damage is not None:
                     ship.suffer_damage(damage)
@@ -472,13 +480,13 @@ class Universe:
             target_grid.insert(target)
 
         # Rockets and Missiles get destroyed by other projectiles, e.g. flares.
-        projectile_grid: SpatialGrid[Bullet] = SpatialGrid(origin, 50, INTERCEPTION_RADIUS)
+        projectile_grid: SpatialGrid[Bullet] = SpatialGrid(origin, 30, 0)
         owners = [*self.ships, None]
         homing = [p for ship in self.ships for p in ship.projectiles if isinstance(p, Rocket)]
         homing += [p for p in self._orphaned_projectiles if isinstance(p, Rocket)]
         if homing:
             for projectile in chain(self._orphaned_projectiles, *(ship.projectiles for ship in self.ships)):
-                projectile_grid.insert(projectile)
+                projectile_grid.insert_center(projectile)
 
         def projectile_check(projectile: Bullet) -> bool:
             """Check for collision and return whether the projectile should stay alive."""
@@ -517,7 +525,7 @@ class Universe:
                     return False
             if isinstance(projectile, Rocket) and any(
                 other.distance_squared_to(projectile) < INTERCEPTION_RADIUS**2
-                for other in projectile_grid.near(projectile)
+                for other in projectile_grid.around(projectile)
                 if other is not projectile and (other.owner is not projectile.owner or not isinstance(other, Rocket))
             ):
                 self.create_particle_cloud(projectile, 25, projectile.color, 200)
@@ -899,7 +907,8 @@ class Universe:
             obj.draw(camera)
         if not minimap:
             for projectile in chain(self._orphaned_projectiles, *(ship.projectiles for ship in self.ships)):
-                projectile.draw(camera)
+                if camera.sees(projectile, PROJECTILE_DRAW_MARGIN):
+                    projectile.draw(camera)
 
         if isinstance(self.__star, Star):
             self.__star.draw(camera)

@@ -311,6 +311,20 @@ class SpatialGrid[D: Disk]:
             for y in range(math.floor((pos.y - reach) / size), math.floor((pos.y + reach) / size) + 1):
                 self._cells.setdefault((x, y), []).append(disk)
 
+    def insert_center(self, disk: D) -> None:
+        """Insert a disk only into the cell its center is in, which is faster. Find it using `around`, not `near`."""
+        pos = disk.pos_relative_to(self._origin)
+        size = self._cell_size
+        self._cells.setdefault((math.floor(pos.x / size), math.floor(pos.y / size)), []).append(disk)
+
+    def around(self, pos: Pos) -> Iterable[D]:
+        """Return every disk whose center is at most one cell-size away from pos, and some that are further away."""
+        delta = pos.pos_relative_to(self._origin)
+        x, y = math.floor(delta.x / self._cell_size), math.floor(delta.y / self._cell_size)
+        for i in (x - 1, x, x + 1):
+            for j in (y - 1, y, y + 1):
+                yield from self._cells.get((i, j), ())
+
     def near(self, pos: Pos) -> Iterable[D]:
         """Return every disk whose edge is at most `margin` away from pos, and some that are further away."""
         if not self._cells:
