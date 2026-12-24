@@ -892,7 +892,8 @@ class Universe:
         for system in self.systems:
             system.draw_background(camera, minimap=minimap)
 
-        for obj in chain(*self._planet_chunks.values(), self.bodies, self._enemy_ships, self._player_ships):
+        living_players = (player for player in self._player_ships if player.health > 0)
+        for obj in chain(*self._planet_chunks.values(), self.bodies, self._enemy_ships, living_players):
             obj.draw(camera)
         if not minimap:
             for projectile in chain(self._orphaned_projectiles, *(ship.projectiles for ship in self.ships)):

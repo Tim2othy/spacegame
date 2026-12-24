@@ -39,7 +39,6 @@ BULLET_ENEMY_COLOR = Color("lightblue")
 ROCKET_ENEMY_COLOR = Color("aquamarine4")
 MISSILE_ENEMY_COLOR = Color("lightgoldenrod")
 PLAYER_COLOR = Color("lightcoral")
-ENEMY_INDICATOR_COLOR = Color("red")
 
 # Make sure these are all positive and finite
 BULLET_RATE_OF_FIRE = 0.08
@@ -61,7 +60,6 @@ REPAIR_DELAY = 1.0  # Is this in seconds?
 GUNBARREL_LENGTH = 3  # relative to radius
 GUNBARREL_WIDTH = 0.5  # relative to radius
 ROT_STATE_DELTA = 1.0
-ARROW_THRESHOLD = 3000.0**2
 REFUEL = FUEL_USAGE / 5
 
 ENEMY_FIRE_RANGE_SQUARED = 4000.0**2
@@ -544,7 +542,7 @@ class ShipInputTank(ShipInput):
 
         return ShipActions(
             rotation_state = self._rotation_state,
-            thrust_state = ThrustState.FORWARD if (keys[self.thruster_forward] == keys[self.thruster_backward]) else (ThrustState.FORWARD if keys[self.thruster_forward] else ThrustState.BACKWARD),
+            thrust_state = ThrustState.NONE if (keys[self.thruster_forward] == keys[self.thruster_backward]) else (ThrustState.FORWARD if keys[self.thruster_forward] else ThrustState.BACKWARD),
             shooting = keys[self.shoot],
             releasing_flares = keys[self.release_flares],
             boost = keys[self.boost],
@@ -713,16 +711,6 @@ class PlayerShip(Ship):
             if dist < self.closest_enemy_distance:
                 self.closest_enemy = enemy
                 self.closest_enemy_distance = dist
-
-    def draw(self, camera: Camera, color: Color | None = None) -> None:
-        """Draw the player ship and enemy indicator if applicable."""
-        super().draw(camera, color)
-
-        if self.closest_enemy:
-            direction = self.closest_enemy.pos_relative_to(self)
-            if direction.length_squared() > ARROW_THRESHOLD:
-                arrow_pos = Pos(self, direction.normalize() * 60)
-                camera.draw_arrow(ENEMY_INDICATOR_COLOR, arrow_pos, direction, 30)
 
 
 @dataclass(kw_only=True)
