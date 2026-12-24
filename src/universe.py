@@ -372,7 +372,9 @@ class Universe:
         min_dist = float("inf")
         nearest = None
 
-        for item in chain(self._nearby_planets(pos), self._enemy_ships):
+        # Cloaked ships don't count, as the camera's zoom would give them away.
+        visible_ships = (ship for ship in self._enemy_ships if ship.targetable)
+        for item in chain(self._nearby_planets(pos), visible_ships):
             dist = item.distance_squared_to(pos)
             if dist < min_dist:
                 min_dist = dist
