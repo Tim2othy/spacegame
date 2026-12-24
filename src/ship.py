@@ -748,6 +748,8 @@ class BulletEnemy(Ship):
     """An AI-ship shooting bullets. Retargets to the closest hostile ship."""
 
     NAME = "Gunner"
+    BULLET_DAMAGE_FACTOR = 0.35
+    _SHIP_GUN_COOLDOWN = 2 * BULLET_RATE_OF_FIRE
 
     def __init__(self, relative_to: PosVel, config: EnemyConfig) -> None:
         """Create a new enemy ship."""
@@ -756,6 +758,12 @@ class BulletEnemy(Ship):
         self.closest_object: Disk | None = None
         self.ai: EnemyAI = self.new_ai()
         self.retarget_timer: float = random.uniform(0, RETARGET_INTERVAL)
+
+    def new_bullet(self, pos: Vec2, vel: Vec2) -> Bullet:
+        """Create a new bullet, weaker than the player's, as AIs aim much better."""
+        bullet = super().new_bullet(pos, vel)
+        bullet.DAMAGE *= self.BULLET_DAMAGE_FACTOR
+        return bullet
 
     def new_ai(self) -> EnemyAI:
         """Create the AI for `self`. Override this for different behavior."""
