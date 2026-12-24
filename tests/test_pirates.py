@@ -78,8 +78,7 @@ def test_pirates_fight_without_hurting_themselves(ship_type: type[PirateShip]) -
         for zoom in (0.01, 0.5):
             universe.draw(Camera(surface, ship if i % 2 else player, zoom), minimap=zoom < 0.1)
     assert ship.health > 0.9 * ship.MAX_HEALTH
-    if ship_type is not GhostCaptain:  # Its portals can be behind it, but it's immune to its own projectiles
-        assert not any(own_hits), "Its own projectiles should be released outside of its hull"
+    assert not any(own_hits), "It should not hit itself"
     if ship_type is not Smuggler:
         assert player.health < 1e6, "It should have hit a player that doesn't even move"
 

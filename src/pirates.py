@@ -346,10 +346,9 @@ class Harpoon(PirateShot):
 class SoulSkull(Rocket):
     """A slow homing skull. Any other projectile destroys it."""
 
-    THRUST = 1500.0
     RADIUS = 7.0
-    ROTATION_THRUST = 0.5 * math.pi * 4 / 3 * RADIUS**2 * 700
-    HOMING_DURATION = 30.0
+    SPEED = 430.0
+    ACCELERATION = 420.0
     DAMAGE = 14.0
     LIFETIME = 6.0
 
@@ -359,7 +358,16 @@ class SoulSkull(Rocket):
         """Create a lost soul, looking for `target_ship`."""
         super().__init__(relative_to, relative_pos, relative_vel, color, target_ship)
         self.radius = self.RADIUS
-        self.angle = math.degrees(math.atan2(relative_vel.y, relative_vel.x))
+
+    def step(self, dt: float) -> None:
+        """Drift towards the target. It's too sluggish to follow sharp turns."""
+        delta = self.target.pos_relative_to(self)
+        wanted = _direction(delta) * self.SPEED + self.target.vel_relative_to(self)
+        self.add_impulse(_direction(wanted) * min(self.ACCELERATION * dt, wanted.length()) * self.mass)
+        self.angle = math.degrees(math.atan2(delta.y, delta.x))
+        PosVel.step(self, dt)
+        self.lifetime -= dt
+        self.age += dt
 
     def draw(self, camera: Camera, color: Color | None = None) -> None:
         """Draw a flying skull."""
@@ -567,6 +575,11 @@ class PirateShip(BulletEnemy):
             return direction * reach
         along = origin.dot(direction)
         return origin + direction * (math.sqrt(max(0.0, along**2 - origin.length_squared() + reach**2)) - along)
+
+    def launch(self, projectile: Bullet) -> None:
+        """Release a projectile, which can fly through `self` from now on."""
+        projectile.already_hit.add(id(self))
+        super().launch(projectile)
 
     def fire(
         self, projectile_type: type[PirateShot], direction: Vec2, speed: float, origin: Vec2 | None = None
@@ -1854,12 +1867,12 @@ class GhostCaptain(PirateBoss):
             self.portals.append((PosVel(self.target, offset, Vec2(0, 0)), -offset.normalize()))
         yield self.announce("portals", 1.1)
         self.telegraph = None
-        for _ in range(3):
+        for angles in ((0,), (-8, 8), (0,)):
             for portal, direction in self.portals:
-                for angle in (-7, 7):
+                for angle in angles:
                     vel = direction.rotate(angle) * 820
                     self.launch(Cannonball(portal, direction * 30, vel, self.projectile_color))
-            yield 0.16
+            yield 0.18
         yield 0.3
         self.portals = []
 
