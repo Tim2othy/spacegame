@@ -14,6 +14,9 @@ from pygame.math import Vector2 as Vec2
 
 from physics import (
     APPROACH_SPEED,
+    BOUNCE_DAMAGE_SCALAR,
+    BOUNCE_DAMAGE_THRESHOLD,
+    BOUNCINESS,
     FUEL,
     FUEL_USAGE,
     SMALL_ANGULAR_VEL,
@@ -66,6 +69,7 @@ ENEMY_FIRE_RANGE_SQUARED = 4000.0**2
 ENEMY_ACTION_TIMER = 6
 RETARGET_INTERVAL = 1.0
 BOOST_SPEED = 600.0
+STANDARD_SIZE = 10.0
 BOOST_COOLDOWN = 5.0
 BOOST_FUEL = 2.0
 APPROACH_LOWER = 50
@@ -330,6 +334,19 @@ class Ship(Mover):
             # sigmoid like function with p(0) = 0, p(inf) = 1
             if random.random() < p:
                 self.max_repair_health -= damage * random.random()
+
+    def suffer_crash(self, damage: float) -> None:
+        """Suffer the `damage` calculated by `bounce_disks`.
+
+        That's calculated from the impulse, so it's meant for standard-sized ships. A heavier ship takes
+        the same impulse much better, otherwise capital ships would die from slowly touching a planet.
+        """
+        if damage > 0 and self.radius > STANDARD_SIZE:
+            damage_per_impulse = (1 - BOUNCINESS) * BOUNCE_DAMAGE_SCALAR
+            impulse = damage / damage_per_impulse + BOUNCE_DAMAGE_THRESHOLD
+            impulse *= (STANDARD_SIZE / self.radius) ** 3
+            damage = max(0, impulse - BOUNCE_DAMAGE_THRESHOLD) * damage_per_impulse
+        self.suffer_damage(damage)
 
     def repair_refuel(self) -> None:
         """Repair the ship, if it hasn't been damaged and no thrusters have been active for 5 seconds. Refuel."""

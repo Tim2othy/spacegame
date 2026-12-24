@@ -428,8 +428,8 @@ class Universe:
                     break
                 damage = ship.bounce_disks(other_ship)
                 if damage is not None:
-                    ship.suffer_damage(damage)
-                    other_ship.suffer_damage(damage)
+                    ship.suffer_crash(damage)
+                    other_ship.suffer_crash(damage)
                     self.create_particles_on_disk(ship, other_ship, 25, other_ship.color, 100)
                     self.create_particles_on_disk(other_ship, ship, 25, ship.color, 100)
                     self.events.emit(ShipBounced(ship, other_ship, damage))
@@ -438,14 +438,14 @@ class Universe:
             for planet in self._nearby_planets(ship):
                 damage = ship.bounce_disks(planet)
                 if damage is not None:
-                    ship.suffer_damage(damage)
+                    ship.suffer_crash(damage)
                     self.create_particles_on_disk(planet, ship, 25, ship.color, 100)
                     self.events.emit(ShipBounced(ship, planet, damage))
 
             if isinstance(self.__star, Star):
                 damage = ship.bounce_disks(self.__star)
                 if damage is not None:
-                    ship.suffer_damage(damage)
+                    ship.suffer_crash(damage)
                     self.create_particles_on_disk(self.__star, ship, 25, ship.color, 100)
                     self.events.emit(ShipBounced(ship, self.__star, damage))
 
@@ -453,7 +453,7 @@ class Universe:
                 damage = ship.bounce_disks(body)
                 if damage is not None:
                     self.create_particles_on_disk(body, ship, 10, ship.color, 100)
-                    ship.suffer_damage(damage)
+                    ship.suffer_crash(damage)
                     body.suffer_damage(damage, ship)
                     self.events.emit(ShipBounced(ship, body, damage))
 

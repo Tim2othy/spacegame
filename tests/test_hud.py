@@ -101,9 +101,11 @@ def test_shows_information(monkeypatch: pytest.MonkeyPatch) -> None:
     player.status_effects["cloak"] = 2.0
     universe.events.emit(Message("Hi!"))
     texts = shown_texts(monkeypatch, hud, camera, player)
-    for expected in ("12,345", "Win", "Test Gun", "Cloak", "2.0s", "Hi!", "CAPTAIN TEST", "9.0k"):
+    for expected in ("12,345", "Win", "Test Gun", "Cloak", "2.0s", "Hi!", "9.0k"):
         assert expected in texts
     assert any("Wave 7" in text for text in texts)
+    # Pirates may add a random nickname
+    assert any(text.startswith("CAPTAIN TEST") for text in texts)
 
 
 def test_does_not_reveal_cloaked_enemies(monkeypatch: pytest.MonkeyPatch) -> None:

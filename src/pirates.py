@@ -655,6 +655,8 @@ class PirateShip(BulletEnemy):
         self.clock += dt
         self.fuel = max(self.fuel, 10.0)  # They've stolen enough of it
         self.crash_timer = max(0.0, self.crash_timer - dt)
+        if "stunned" in self.status_effects:
+            return
         self.lookout_timer -= dt
         if self.lookout_timer <= 0:
             self.lookout_timer = LOOKOUT_INTERVAL

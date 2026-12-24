@@ -218,3 +218,17 @@ def test_enemy_avoids_planet() -> None:
         universe.step(0.01)
     assert enemy.distance_to(planet) > planet.radius
     assert not bounces, "The enemy crashed"
+
+
+def test_big_ships_survive_slow_crashes() -> None:
+    def crash_damage(size: float, speed: float) -> float:
+        universe = Universe(None, 1000)
+        player = universe.add_player(PlayerConfig(relative_pos=Vec2(0, 0), relative_vel=Vec2(speed, 0), size=size))
+        universe.add_planet(PlanetConfig(relative_pos=Vec2(500, 0), radius=300))
+        for _ in range(300):
+            universe.step(0.01)
+        return HEALTH - player.health
+
+    assert crash_damage(60, 150) == 0
+    assert crash_damage(10, 600) > 5
+    assert crash_damage(60, 600) == pytest.approx(crash_damage(10, 600), rel=0.5)
