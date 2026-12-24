@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import pygame
 from pygame import Color, Rect, Surface
 
+import sounds
 from camera import Camera
 from hud import DIM_COLOR, SCORE_COLOR, TEXT_COLOR, WARNING_COLOR, TextRenderer, key_name
 from physics import RotationState, ThrustState
@@ -87,7 +88,7 @@ ACTION_LABELS = {
 }
 """What the fields of the ship-inputs do."""
 
-GENERAL_CONTROLS = [("Pause", "P / Escape"), ("Show fps", "F3")]
+GENERAL_CONTROLS = [("Pause", "P / Escape"), ("Show fps", "F3"), ("Mute", "F4")]
 
 
 class QuitGame(Exception):  # noqa: N818
@@ -269,9 +270,15 @@ class Game:
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_F3:
                     self.show_fps = not self.show_fps
+                elif event.key == pygame.K_F4:
+                    sounds.toggle_mute()
                 else:
                     keys.append(event.key)
         return keys
+
+    def _play_ui_sound(self, name: str) -> None:
+        if self.options.sound:
+            sounds.play_ui(name)
 
     # Menu
 
@@ -284,7 +291,9 @@ class Game:
             seconds += self.clock.tick(MENU_FPS) / 1000
             for key in self._pressed_keys():
                 if key in CONFIRM_KEYS:
+                    self._play_ui_sound("select")
                     return
+                self._play_ui_sound("move")
                 if key in (pygame.K_UP, pygame.K_DOWN):
                     selected = (selected + (1 if key == pygame.K_DOWN else -1)) % len(names)
                 elif key in (pygame.K_LEFT, pygame.K_RIGHT):
@@ -378,7 +387,7 @@ class Game:
                 if key in (pygame.K_p, pygame.K_ESCAPE) and outcome is None:
                     choice = await self._pause()
                     if choice != Choice.RESUME:
-                        stop_sounds()
+                        sounds.stop_all()
                         return choice
                     self.clock.tick()
 
@@ -388,7 +397,7 @@ class Game:
                 time_scale = min(time_scale, 1.0) * ENDING_TIME_SCALE
                 ending_seconds += dt
                 if ending_seconds >= ENDING_SECONDS:
-                    stop_sounds()
+                    sounds.stop_all()
                     self._draw_game(universe, cameras, hud=False)
                     return await self._show_end_screen(outcome, universe.stats, universe.time)
 
@@ -490,8 +499,10 @@ class Game:
                 if seconds < lock_seconds:
                     continue
                 if key in CONFIRM_KEYS:
+                    self._play_ui_sound("select")
                     return entries[selected].choice
                 if key in (pygame.K_UP, pygame.K_DOWN):
+                    self._play_ui_sound("move")
                     selected = (selected + (1 if key == pygame.K_DOWN else -1)) % len(entries)
                 for entry in entries:
                     if key in entry.shortcuts:
@@ -541,13 +552,6 @@ def control_players(players: list[PlayerShip], keys: pygame.key.ScancodeWrapper)
 def active_mixer():  # noqa: ANN201
     """Return pygame's mixer if it's being used. It might not even exist on some platforms."""
     return pygame.mixer if pygame.mixer and pygame.mixer.get_init() else None
-
-
-def stop_sounds() -> None:
-    """Stop the sounds of the last game."""
-    mixer = active_mixer()
-    if mixer:
-        mixer.stop()
 
 
 async def main() -> None:

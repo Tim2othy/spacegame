@@ -17,6 +17,7 @@ from events import Message, ProjectileHit, ShotFired
 from physics import Pos, PosVel, RotationState, ThrustState
 from projectiles import Bullet, Rocket
 from ship import GUNBARREL_LENGTH, Arsenal, BulletEnemy, PlayerShip, Ship
+from sounds import play_in
 from systems import System
 
 if TYPE_CHECKING:
@@ -1055,6 +1056,7 @@ class PlayerArsenal(Arsenal):
         if player.special and not self._special_was_held and self.special_cooldown <= 0 and player.health > 0:
             self.special_cooldown = PULSE_COOLDOWN
             self.system.effects.append(Pulse(self.system, self))
+            play_in(self.system.universe, "pulse", player)
         self._cycle_was_held = player.cycle_weapon
         self._special_was_held = player.special
 

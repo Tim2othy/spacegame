@@ -18,7 +18,7 @@ for the options you've selected. By default, those are made for a Dvorak keyboar
 | Next weapon    | N           | Q        |
 | Special        | V           | F        |
 
-P or Escape pauses the game, F3 shows the frames per second.
+P or Escape pauses the game, F3 shows the frames per second, F4 mutes the sound.
 
 - With "Tank controls", two keys turn your ship and two are for its engines. Without them, just press the direction you want to fly to.
 - Watch the bars in the bottom left. The dark part of your hull's bar gets repaired if you don't get hit and don't use your engines for a while.
