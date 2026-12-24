@@ -977,7 +977,12 @@ class FleetShip(BulletEnemy):
     def suffer_damage(self, damage: float, attacker: Ship | None = None) -> None:
         """Lose health, and take it personally if it's the player's fault."""
         super().suffer_damage(damage, attacker)
-        if damage > 0 and attacker is not None and attacker.faction == Faction.PLAYER:
+        if (
+            damage > 0
+            and attacker is not None
+            and attacker.faction == Faction.PLAYER
+            and not self.is_hostile_to(attacker)
+        ):
             self.betrayed_by_player = True
 
     def chatter(self, universe: Universe) -> None:
