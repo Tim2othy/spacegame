@@ -14,6 +14,9 @@ from pygame.math import Vector2 as Vec2
 
 from physics import (
     APPROACH_SPEED,
+    BOUNCE_DAMAGE_SCALAR,
+    BOUNCE_DAMAGE_THRESHOLD,
+    BOUNCINESS,
     FUEL,
     FUEL_USAGE,
     SMALL_ANGULAR_VEL,
@@ -39,7 +42,6 @@ BULLET_ENEMY_COLOR = Color("lightblue")
 ROCKET_ENEMY_COLOR = Color("aquamarine4")
 MISSILE_ENEMY_COLOR = Color("lightgoldenrod")
 PLAYER_COLOR = Color("lightcoral")
-ENEMY_INDICATOR_COLOR = Color("red")
 
 # Make sure these are all positive and finite
 BULLET_RATE_OF_FIRE = 0.08
@@ -61,13 +63,13 @@ REPAIR_DELAY = 1.0  # Is this in seconds?
 GUNBARREL_LENGTH = 3  # relative to radius
 GUNBARREL_WIDTH = 0.5  # relative to radius
 ROT_STATE_DELTA = 1.0
-ARROW_THRESHOLD = 3000.0**2
 REFUEL = FUEL_USAGE / 5
 
 ENEMY_FIRE_RANGE_SQUARED = 4000.0**2
 ENEMY_ACTION_TIMER = 6
 RETARGET_INTERVAL = 1.0
 BOOST_SPEED = 600.0
+STANDARD_SIZE = 10.0
 BOOST_COOLDOWN = 5.0
 BOOST_FUEL = 2.0
 APPROACH_LOWER = 50
@@ -188,6 +190,8 @@ class Ship(Mover):
         self.releasing_flares: bool = False
         self.shooting: bool = False
         self.boost: bool = False
+        self.just_boosted: bool = False
+        """Whether the ship boosted since the universe last looked (and emitted an event for it)."""
 
     @staticmethod
     def thrust_for(size: float, acceleration: float) -> float:
@@ -307,6 +311,7 @@ class Ship(Mover):
             self._add_vel(self.forward * BOOST_SPEED)
             self.fuel -= BOOST_FUEL
             self.boost_cooldown_timer = BOOST_COOLDOWN
+            self.just_boosted = True
 
     def suffer_damage(self, damage: float, attacker: Ship | None = None) -> None:
         """Deal damage to the ship and activate its damage-indicator.
@@ -329,6 +334,19 @@ class Ship(Mover):
             # sigmoid like function with p(0) = 0, p(inf) = 1
             if random.random() < p:
                 self.max_repair_health -= damage * random.random()
+
+    def suffer_crash(self, damage: float) -> None:
+        """Suffer the `damage` calculated by `bounce_disks`.
+
+        That's calculated from the impulse, so it's meant for standard-sized ships. A heavier ship takes
+        the same impulse much better, otherwise capital ships would die from slowly touching a planet.
+        """
+        if damage > 0 and self.radius > STANDARD_SIZE:
+            damage_per_impulse = (1 - BOUNCINESS) * BOUNCE_DAMAGE_SCALAR
+            impulse = damage / damage_per_impulse + BOUNCE_DAMAGE_THRESHOLD
+            impulse *= (STANDARD_SIZE / self.radius) ** 3
+            damage = max(0, impulse - BOUNCE_DAMAGE_THRESHOLD) * damage_per_impulse
+        self.suffer_damage(damage)
 
     def repair_refuel(self) -> None:
         """Repair the ship, if it hasn't been damaged and no thrusters have been active for 5 seconds. Refuel."""
@@ -541,7 +559,7 @@ class ShipInputTank(ShipInput):
 
         return ShipActions(
             rotation_state = self._rotation_state,
-            thrust_state = ThrustState.FORWARD if (keys[self.thruster_forward] == keys[self.thruster_backward]) else (ThrustState.FORWARD if keys[self.thruster_forward] else ThrustState.BACKWARD),
+            thrust_state = ThrustState.NONE if (keys[self.thruster_forward] == keys[self.thruster_backward]) else (ThrustState.FORWARD if keys[self.thruster_forward] else ThrustState.BACKWARD),
             shooting = keys[self.shoot],
             releasing_flares = keys[self.release_flares],
             boost = keys[self.boost],
@@ -711,16 +729,6 @@ class PlayerShip(Ship):
                 self.closest_enemy = enemy
                 self.closest_enemy_distance = dist
 
-    def draw(self, camera: Camera, color: Color | None = None) -> None:
-        """Draw the player ship and enemy indicator if applicable."""
-        super().draw(camera, color)
-
-        if self.closest_enemy:
-            direction = self.closest_enemy.pos_relative_to(self)
-            if direction.length_squared() > ARROW_THRESHOLD:
-                arrow_pos = Pos(self, direction.normalize() * 60)
-                camera.draw_arrow(ENEMY_INDICATOR_COLOR, arrow_pos, direction, 30)
-
 
 @dataclass(kw_only=True)
 class EnemyConfig(ShipConfig):
@@ -768,10 +776,10 @@ class BulletEnemy(Ship):
         """Find and store the closest enemy from the provided list."""
         self.closest_object = None
         self.closest_object_distance = float("inf")
-        dist = self.distance_squared_to(star)
-        if dist < self.closest_object_distance:
+        # In universes without a star, `star` is just the origin.
+        if isinstance(star, Disk):
             self.closest_object = star
-            self.closest_object_distance = dist
+            self.closest_object_distance = self.distance_squared_to(star)
 
         for planet in close_planets:
             dist = self.distance_squared_to(planet)
@@ -836,8 +844,8 @@ class EnemyAI(BasicAI):
         self.ship.shooting = self.can_see_target and self.ship.target.health > 0 and self.ship.target.targetable
 
         self._match()
-        self.ship.rotation_state = self.ship.calculate_rotation(self.desired_direction)
         self._avoid()
+        self.ship.rotation_state = self.ship.calculate_rotation(self.desired_direction)
 
     def _match(self) -> None:
         """Match current state bools to behavior."""
@@ -912,13 +920,21 @@ class EnemyAI(BasicAI):
         return ThrustState.NONE
 
     def _avoid(self) -> None:
+        """Turn and thrust away from the closest object, if the ship's about to crash into it."""
         obj = self.ship.closest_object
-        if obj is not None:
-            delta_obj = obj.pos_relative_to(self.ship)
-            delta_obj_vel = obj.vel_relative_to(self.ship)
-
-            object_angle = math.degrees(math.atan2(delta_obj.y, delta_obj.x))
-            object_vel_angle = math.degrees(math.atan2(delta_obj_vel.y, delta_obj_vel.x))
-            if abs(object_vel_angle - object_angle) < 1:
-                self.desired_direction = delta_obj.rotate(120)
-                self.ship.thrust_state = ThrustState.FORWARD
+        if obj is None:
+            return
+        delta = obj.pos_relative_to(self.ship)
+        vel = self.ship.vel_relative_to(obj)
+        distance, speed = delta.length(), vel.length()
+        if distance == 0 or speed == 0:
+            return
+        closing_speed = vel.dot(delta) / distance
+        gap = distance - obj.radius - self.ship.radius
+        # How far from the object's center would the ship fly by, without gravity?
+        miss_distance = abs(vel.cross(delta)) / speed
+        is_on_course = miss_distance < obj.radius * 1.3 + 100
+        is_close = gap < closing_speed**2 / 300 + 300
+        if closing_speed > 0 and is_on_course and is_close:
+            self.desired_direction = -delta
+            self.ship.thrust_state = self._thrust_towards(-delta)

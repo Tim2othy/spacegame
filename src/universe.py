@@ -17,6 +17,7 @@ from director import create_director
 from effects import EffectSystem
 from events import (
     BodyDestroyed,
+    Boosted,
     EventBus,
     Explosion,
     GameStats,
@@ -58,8 +59,10 @@ ORBIT_CORRELATION_FACTOR = 0.05
 ORBIT_CLEARANCE = 1.5  # How many of its radii a planet stays away from its neighbors' orbits
 GRID_COLOR = Color("darkgreen")
 RADIAL_LINE_SPACING = 1500
-MAX_PARTICLES = 1500
+MAX_PARTICLES = 800
+PROJECTILE_DRAW_MARGIN = 400.0  # In worldspace. Some projectiles draw long tracers
 INTERCEPTION_RADIUS = 10.0
+BOUNCE_LEEWAY = 50.0
 EXPLOSION_PUSH = 150.0
 
 
@@ -371,7 +374,9 @@ class Universe:
         min_dist = float("inf")
         nearest = None
 
-        for item in chain(self._nearby_planets(pos), self._enemy_ships):
+        # Cloaked ships don't count, as the camera's zoom would give them away.
+        visible_ships = (ship for ship in self._enemy_ships if ship.targetable)
+        for item in chain(self._nearby_planets(pos), visible_ships):
             dist = item.distance_squared_to(pos)
             if dist < min_dist:
                 min_dist = dist
@@ -406,13 +411,25 @@ class Universe:
         """Run all bounce-interactions within `self`."""
         ships: Sequence[Ship] = [*self._player_ships, *self._enemy_ships]
 
-        # Bounce ships
-        for ix, ship in enumerate(ships):
-            for other_ship in ships[ix + 1 :]:
+        # Bounce ships. They're sorted by their left edge, so once one ship starts to the right of where another ends,
+        # all the ones after it do, too.
+        body_grid: SpatialGrid[Body] = SpatialGrid(
+            self.__star, 300, max((ship.radius for ship in ships), default=0) + BOUNCE_LEEWAY
+        )
+        for body in self.bodies:
+            body_grid.insert(body)
+
+        edges = [(ship.pos_relative_to(self.__star).x - ship.radius, ix, ship) for ix, ship in enumerate(ships)]
+        edges.sort()
+        for ix, (left_edge, _, ship) in enumerate(edges):
+            for other_left_edge, _, other_ship in edges[ix + 1 :]:
+                # Bouncing shifts ships a bit, hence the leeway
+                if other_left_edge > left_edge + 2 * ship.radius + BOUNCE_LEEWAY:
+                    break
                 damage = ship.bounce_disks(other_ship)
                 if damage is not None:
-                    ship.suffer_damage(damage)
-                    other_ship.suffer_damage(damage)
+                    ship.suffer_crash(damage)
+                    other_ship.suffer_crash(damage)
                     self.create_particles_on_disk(ship, other_ship, 25, other_ship.color, 100)
                     self.create_particles_on_disk(other_ship, ship, 25, ship.color, 100)
                     self.events.emit(ShipBounced(ship, other_ship, damage))
@@ -421,22 +438,22 @@ class Universe:
             for planet in self._nearby_planets(ship):
                 damage = ship.bounce_disks(planet)
                 if damage is not None:
-                    ship.suffer_damage(damage)
+                    ship.suffer_crash(damage)
                     self.create_particles_on_disk(planet, ship, 25, ship.color, 100)
                     self.events.emit(ShipBounced(ship, planet, damage))
 
             if isinstance(self.__star, Star):
                 damage = ship.bounce_disks(self.__star)
                 if damage is not None:
-                    ship.suffer_damage(damage)
+                    ship.suffer_crash(damage)
                     self.create_particles_on_disk(self.__star, ship, 25, ship.color, 100)
                     self.events.emit(ShipBounced(ship, self.__star, damage))
 
-            for body in self.bodies:
+            for body in body_grid.near(ship):
                 damage = ship.bounce_disks(body)
                 if damage is not None:
                     self.create_particles_on_disk(body, ship, 10, ship.color, 100)
-                    ship.suffer_damage(damage)
+                    ship.suffer_crash(damage)
                     body.suffer_damage(damage, ship)
                     self.events.emit(ShipBounced(ship, body, damage))
 
@@ -469,13 +486,13 @@ class Universe:
             target_grid.insert(target)
 
         # Rockets and Missiles get destroyed by other projectiles, e.g. flares.
-        projectile_grid: SpatialGrid[Bullet] = SpatialGrid(origin, 50, INTERCEPTION_RADIUS)
+        projectile_grid: SpatialGrid[Bullet] = SpatialGrid(origin, 30, 0)
         owners = [*self.ships, None]
         homing = [p for ship in self.ships for p in ship.projectiles if isinstance(p, Rocket)]
         homing += [p for p in self._orphaned_projectiles if isinstance(p, Rocket)]
         if homing:
             for projectile in chain(self._orphaned_projectiles, *(ship.projectiles for ship in self.ships)):
-                projectile_grid.insert(projectile)
+                projectile_grid.insert_center(projectile)
 
         def projectile_check(projectile: Bullet) -> bool:
             """Check for collision and return whether the projectile should stay alive."""
@@ -514,7 +531,7 @@ class Universe:
                     return False
             if isinstance(projectile, Rocket) and any(
                 other.distance_squared_to(projectile) < INTERCEPTION_RADIUS**2
-                for other in projectile_grid.near(projectile)
+                for other in projectile_grid.around(projectile)
                 if other is not projectile and (other.owner is not projectile.owner or not isinstance(other, Rocket))
             ):
                 self.create_particle_cloud(projectile, 25, projectile.color, 200)
@@ -588,6 +605,9 @@ class Universe:
             for projectile in ship.shots_fired:
                 self.events.emit(ShotFired(ship, projectile))
             ship.shots_fired.clear()
+            if ship.just_boosted:
+                ship.just_boosted = False
+                self.events.emit(Boosted(ship))
         for projectile in list(self._orphaned_projectiles):
             projectile.on_step(self, dt)
         for body in list(self.bodies):
@@ -888,11 +908,13 @@ class Universe:
         for system in self.systems:
             system.draw_background(camera, minimap=minimap)
 
-        for obj in chain(*self._planet_chunks.values(), self.bodies, self._enemy_ships, self._player_ships):
+        living_players = (player for player in self._player_ships if player.health > 0)
+        for obj in chain(*self._planet_chunks.values(), self.bodies, self._enemy_ships, living_players):
             obj.draw(camera)
         if not minimap:
             for projectile in chain(self._orphaned_projectiles, *(ship.projectiles for ship in self.ships)):
-                projectile.draw(camera)
+                if camera.sees(projectile, PROJECTILE_DRAW_MARGIN):
+                    projectile.draw(camera)
 
         if isinstance(self.__star, Star):
             self.__star.draw(camera)

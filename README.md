@@ -6,12 +6,27 @@ You can play the game in the web [here](https://tim2othy.github.io/spacegame/bui
 I'd recommend playing it locally, as then there are many more features and it runs smoother.
 
 ## How to Play
-- If there is one player, move with arrow keys, shoot with return, shoot flares with M.
-- If there are two players:
-    - Player 1 moves with arrow keys, shoots with return,
-    - Player 2 moves with WASD, shoots with space.
+Choose what to play in the menu using the arrow keys, and start with Enter. The menu and the pause screen always show the controls
+for the options you've selected. By default, those are made for a Dvorak keyboard. Turn "Dvorak keys" off to use these instead:
 
-I recommend playing in small mode. Just trying to defeat the 4 enemies is quite fun.
+|                | Player 1    | Player 2 |
+|----------------|-------------|----------|
+| Turn or fly    | Arrow keys  | WASD     |
+| Shoot          | Return      | Space    |
+| Flares         | M           | E        |
+| Boost          | B           | G        |
+| Next weapon    | N           | Q        |
+| Special        | V           | F        |
+
+P or Escape pauses the game, F3 shows the frames per second, F4 mutes the sound.
+
+- With "Tank controls", two keys turn your ship and two are for its engines. Without them, just press the direction you want to fly to.
+- Watch the bars in the bottom left. The dark part of your hull's bar gets repaired if you don't get hit and don't use your engines for a while.
+- Arrows close to the edge of the screen point at ships you can't see:
+  Red ones are raiders, purple ones are pirates, blue ones are your allies. Small blinking ones are missiles chasing you.
+- Missiles are distracted by flares.
+
+I recommend starting in a small solar system, because everything is closer together.
 
 
 ## Building

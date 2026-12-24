@@ -59,3 +59,10 @@ def test_ship_rotation() -> None:
 
     tol_final = 4.0
     assert abs(ship.angle - 140) < tol_final, f"Final angle {ship.angle} should be close to 140°"
+
+
+def test_no_thrust_without_keys() -> None:
+    """Without this, ships always burn fuel, and never get to repair themselves."""
+    ship = PlayerShip(ORIGIN, PlayerConfig(relative_pos=Vec2(0, 0)))
+    ship.handle_input(defaultdict(bool))
+    assert ship.thrust_state == ThrustState.NONE

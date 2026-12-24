@@ -3,7 +3,7 @@ import pytest
 from pygame.math import Vector2 as Vec2
 
 from camera import Camera
-from events import ShipDestroyed
+from events import ShipBounced, ShipDestroyed
 from ship import HEALTH, BulletEnemy, EnemyConfig, MissileEnemy, PlayerConfig, RocketEnemy
 from universe import GameMode, PlanetConfig, Universe, UniverseOptions
 
@@ -203,3 +203,32 @@ def test_every_mode_runs(mode: GameMode) -> None:
             universe.draw(camera, minimap=True)
             universe.draw_text(camera, players[0], 60)
             universe.draw_hud(camera, players[0])
+
+
+def test_enemy_avoids_planet() -> None:
+    """An enemy that's about to crash into a planet should turn away in time."""
+    universe = Universe(None, 1000)
+    player = universe.add_player(PlayerConfig(relative_pos=Vec2(0, 0)))
+    config = EnemyConfig(relative_pos=Vec2(9000, 0), relative_vel=Vec2(-300, 0), target_ship=player)
+    enemy = universe.add_enemy(config, BulletEnemy)
+    planet = universe.add_planet(PlanetConfig(relative_pos=Vec2(7500, 0), radius=200))
+    bounces: list[ShipBounced] = []
+    universe.events.subscribe(ShipBounced, bounces.append)
+    for _ in range(1500):
+        universe.step(0.01)
+    assert enemy.distance_to(planet) > planet.radius
+    assert not bounces, "The enemy crashed"
+
+
+def test_big_ships_survive_slow_crashes() -> None:
+    def crash_damage(size: float, speed: float) -> float:
+        universe = Universe(None, 1000)
+        player = universe.add_player(PlayerConfig(relative_pos=Vec2(0, 0), relative_vel=Vec2(speed, 0), size=size))
+        universe.add_planet(PlanetConfig(relative_pos=Vec2(500, 0), radius=300))
+        for _ in range(300):
+            universe.step(0.01)
+        return HEALTH - player.health
+
+    assert crash_damage(60, 150) == 0
+    assert crash_damage(10, 600) > 5
+    assert crash_damage(60, 600) == pytest.approx(crash_damage(10, 600), rel=0.5)
