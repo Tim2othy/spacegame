@@ -67,7 +67,8 @@ def tick(universe: Universe, director: Director, seconds: float) -> None:
 
 def destroy_hostiles(universe: Universe, killer: PlayerShip | None = None) -> None:
     for ship in universe.enemies_of_players():
-        ship.suffer_damage(1e6, killer)
+        ship.last_attacker = killer
+        ship.health = 0
 
 
 def test_classic_is_unchanged() -> None:
@@ -132,7 +133,11 @@ def test_survival_waves_and_bosses() -> None:
 def test_survival_never_waits_for_the_last_enemy() -> None:
     universe, director = survival(2)
     make_invincible(universe)
-    tick(universe, director, 60)
+    while not (director.breather == 0 and not director.squads and len(universe.ai_ships) == 1):
+        tick(universe, director, 0.2)
+        for ship in universe.ai_ships[1:]:
+            ship.health = 0
+    tick(universe, director, 30)
     assert universe.stats.wave >= 2, "The next wave should start, even if a single enemy survives"
 
 
@@ -152,9 +157,8 @@ def test_every_theme_can_be_planned() -> None:
         assert {squad.faction for squad in squads} == set(theme.factions)
 
 
-@pytest.mark.parametrize("splitscreen", [False, True])
-def test_reserve_ships(splitscreen: bool) -> None:  # noqa: FBT001
-    universe, director = survival(splitscreen=splitscreen)
+def test_reserve_ships() -> None:
+    universe, director = survival()
     destroyed: list[ShipDestroyed] = []
     universe.events.subscribe(ShipDestroyed, destroyed.append)
     player = universe.player_ships[-1]
@@ -174,6 +178,38 @@ def test_reserve_ships(splitscreen: bool) -> None:  # noqa: FBT001
     universe.step(0.01)
     assert universe.stats.outcome == "defeat"
     assert len([event for event in destroyed if event.ship is player]) == reserves + 1
+
+
+def test_defeat_needs_all_players_to_die() -> None:
+    universe, director = survival(splitscreen=True)
+    run(universe, 0.05)
+    first, second = universe.player_ships
+    director.reserves = 0
+    first.suffer_damage(10_000)
+    run(universe, 5)
+    assert first.health <= 0, "Breathers shouldn't bring back the dead"
+    assert universe.stats.outcome is None
+    director.reserves = 1
+    universe.step(0.01)
+    assert first.health == first.MAX_HEALTH, "A new reserve ship should bring back the fallen player"
+    run(universe, 3.1)
+    for player in (first, second):
+        player.suffer_damage(10_000)
+    universe.step(0.01)
+    assert universe.stats.outcome == "defeat"
+
+
+def test_hints_are_shown_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(BulletEnemy, "HINT", "Dodge!", raising=False)
+    universe, director = survival()
+    messages: list[Message] = []
+    universe.events.subscribe(Message, messages.append)
+    player = universe.player_ships[0]
+    for _ in range(3):
+        director.spawn([BulletEnemy], player, Vec2(3000, 0))
+    make_invincible(universe)
+    tick(universe, director, 3)
+    assert [message.text for message in messages if "Dodge!" in message.text] == ["Gunner: Dodge!"]
 
 
 def test_combo_multiplies_and_decays() -> None:
@@ -222,38 +258,6 @@ def test_stragglers_come_back() -> None:
     assert far.vel_relative_to(player).length() < 500
     tick(universe, director, 3)
     assert fleeing.vel_relative_to(player).dot(fleeing.pos_relative_to(player)) < 0, "It should be pulled back"
-
-
-def test_few_guns_shoot_at_the_same_player() -> None:
-    universe, director = battle(3)
-    make_invincible(universe)
-    run(universe, 2)
-    player = universe.player_ships[0]
-    for ship in list(universe.ai_ships):
-        if ship.faction == Faction.NAVY:
-            director.remove(ship)
-    for side in director.sides:
-        side.tickets = 0
-    foes = director.foe.faction
-    for i in range(10):
-        config = EnemyConfig(relative_pos=Vec2(1500, 0).rotate(36 * i), target_ship=player)
-        ship = universe.add_enemy(config, BulletEnemy, relative_to=player)
-        ship.faction = foes
-    shooters: dict[int, set[int]] = {}
-    universe.events.subscribe(
-        ShotFired,
-        lambda event: shooters.setdefault(int(universe.time / 0.2), set()).add(id(event.ship))
-        if type(event.ship) is BulletEnemy
-        else None,
-    )
-    for _ in range(300):
-        # Keep the battle going without any navy
-        director.sides[0].tickets = 50
-        director.sides[0].cooldown = 99
-        universe.step(0.01)
-    assert shooters
-    # Ticks don't exactly match the time slots, so there can be shooters of two ticks in one slot
-    assert max(map(len, shooters.values())) <= 2 * director.max_shooters()
 
 
 def test_removed_ships_dont_count_as_destroyed() -> None:
@@ -353,7 +357,7 @@ def test_battle_has_an_end(player_wins: bool) -> None:  # noqa: FBT001
     loser = director.foe if player_wins else director.ally
     for _ in range(300):
         for ship in director.fleet(loser):
-            ship.suffer_damage(1e6)
+            ship.health = 0
         tick(universe, director, 1)
         if universe.stats.outcome is not None:
             break
@@ -404,7 +408,7 @@ def test_spectated_battles_restart() -> None:
     for _ in range(400):
         if director.sides:
             for ship in director.fleet(director.foe):
-                ship.suffer_damage(1e6)
+                ship.health = 0
         tick(universe, director, 1)
         if sum(director.wins.values()) == 2:
             break

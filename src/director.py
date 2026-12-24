@@ -21,7 +21,7 @@ from events import Message, ProjectileHit, ShipDestroyed, ShipSpawned
 from navy import NAVY_THREAT, MerchantShip, spawn_convoy, spawn_navy_squad
 from physics import FUEL, Body, Pos, PosVel
 from pirates import PIRATE_BOSSES, PIRATE_THREAT, spawn_pirate_raid
-from powerups import PowerupSystem
+from powerups import PowerupSystem, spawn_pickup
 from ship import Arsenal, BulletEnemy, EnemyConfig, Faction, MissileEnemy, PlayerShip, RocketEnemy, Ship, are_hostile
 from systems import System
 
@@ -50,7 +50,7 @@ STAR_CLEARANCE = 500.0
 OBSTACLE_CLEARANCE = 200.0
 MAX_SQUAD_SIZE = 9
 BOSS_THREAT = 12
-SPAWNER_CHANCE = 0.5  # How often to use the pirates' and navy's own squads instead of random ones
+SPAWNER_CHANCE = 0.5  # How often to use the pirates' own raids instead of random ships
 HIGH_INTENSITY = 0.75  # Give stressed players some time to breathe
 DUELIST_HEALTH = 60
 DRONE_HEALTH = 20
@@ -64,15 +64,6 @@ LAST_JUMP_DISTANCE = 6000.0
 PULL_ACCELERATION = 500.0
 PULL_SPEED = 350.0
 
-# Fire discipline: AI-ships with automatic guns fire in bursts, and don't all shoot at the same player at once
-AUTOMATIC_GUN_COOLDOWN = 0.3
-BURST_SECONDS = 0.8  # Even if every bullet hits, this does not destroy an undamaged player
-BURST_PERIOD = 2.5
-HOLD_FIRE_AFTER_SPAWN = 1.5
-PLAYER_SHIELD = 100.0
-PLAYER_SHIELD_DELAY = 3.0
-PLAYER_SHIELD_RATE = 20.0
-
 # If players leave the solar system, everything drifts back together
 DRIFT_DISTANCE = 8.0  # In star radii
 DRIFT_ACCELERATION = 90.0
@@ -85,8 +76,11 @@ COMBO_STEP = 3  # The score-multiplier increases by 0.5 every so many kills
 COMBO_NAMES = {5: "KILLING SPREE", 10: "RAMPAGE", 15: "UNSTOPPABLE", 25: "SPACE LEGEND"}
 FRIENDLY_FIRE_PENALTY = 200
 
+HINT_SECONDS = 5.0
+
 # Reserve ships
 RESPAWN_PROTECTION = 3.0
+RESPAWN_SHIELD = 1000.0
 RESPAWN_BLAST_RADIUS = 700.0
 
 SIDE_NAMES = {
@@ -143,7 +137,7 @@ def bosses(faction: Faction | None = None) -> list[ShipType]:
     """Return all known boss-types, from easiest to hardest, optionally only the ones of one faction."""
     known = [*PIRATE_BOSSES]
     known += [t for threats in (ENEMY_THREAT, PIRATE_THREAT) for t in threats if t.IS_BOSS and t not in known]
-    return [t for t in known if faction is None or t.FACTION == faction]
+    return [t for t in known if faction is None or faction == t.FACTION]
 
 
 def duelists(faction: Faction) -> dict[ShipType, int]:
@@ -245,13 +239,11 @@ class ActionDirector(Director):
         """Remaining seconds of invulnerability by player-id."""
         self._previous_health: dict[int, float] = {}
         self._fallen_players: list[PlayerShip] = []
-        self._arrival_time: dict[int, float] = {}
-        """When each AI-ship appeared, by id."""
+        self._known_types: set[type[Ship]] = set()
+        self._hints: list[str] = []
+        """How to fight new types of enemies. They're shown one after another."""
+        self._hint_timer = 0.0
         universe.events.subscribe(ShipSpawned, self._on_ship_spawned)
-        for player in universe.player_ships:
-            player.MAX_SHIELD = player.shield = max(player.MAX_SHIELD, PLAYER_SHIELD)
-            player.SHIELD_RECHARGE_DELAY = min(player.SHIELD_RECHARGE_DELAY, PLAYER_SHIELD_DELAY)
-            player.SHIELD_RECHARGE_RATE = max(player.SHIELD_RECHARGE_RATE, PLAYER_SHIELD_RATE)
 
     # Overridden by game modes
 
@@ -277,7 +269,7 @@ class ActionDirector(Director):
 
     def anchors(self) -> Sequence[PosVel]:
         """Return where the action is. Stragglers get pulled there."""
-        return self.universe.player_ships
+        return self.living_players
 
     # Logic
 
@@ -286,14 +278,21 @@ class ActionDirector(Director):
         if not self._has_begun:
             self._has_begun = True
             self.begin()
-        for player in self._fallen_players:
-            if self.universe.stats.outcome is None:
+        for player in list(self._fallen_players):
+            if self.universe.stats.outcome is None and self.spend_reserve():
+                self._fallen_players.remove(player)
                 self._replace_player(player)
-        self._fallen_players.clear()
-        for player in self.universe.player_ships:
-            if self._protected.get(id(player), 0) > 0:
-                self._protected[id(player)] -= dt
-                player.health = max(player.health, player.MAX_HEALTH)
+        if self._fallen_players and all(player.health <= 0 for player in self.universe.player_ships):
+            self.universe.stats.outcome = "defeat"
+        for player in self.living_players:
+            if id(player) not in self._protected:
+                continue
+            self._protected[id(player)] -= dt
+            if self._protected[id(player)] > 0:
+                player.shield = RESPAWN_SHIELD
+            else:
+                del self._protected[id(player)]
+                player.shield = player.MAX_SHIELD
 
         self._tick_timer += dt
         if self._tick_timer < TICK_SECONDS:
@@ -301,7 +300,7 @@ class ActionDirector(Director):
         elapsed, self._tick_timer = self._tick_timer, 0.0
         self._decay_combo(elapsed)
         self._measure_intensity(elapsed)
-        self._discipline_fire()
+        self._show_hints(elapsed)
         if self.universe.stats.outcome is None:
             for encounter in list(self.encounters):
                 encounter.step(elapsed)
@@ -317,6 +316,12 @@ class ActionDirector(Director):
         self.universe.events.emit(Message(text, color, seconds, big))
 
     # Score
+
+    @property
+    def living_players(self) -> list[PlayerShip]:
+        """The players who still have a ship. If nobody does, returns all of them."""
+        players = self.universe.player_ships
+        return [player for player in players if player.health > 0] or players
 
     @property
     def multiplier(self) -> float:
@@ -335,8 +340,6 @@ class ActionDirector(Director):
         if isinstance(ship, PlayerShip):
             self._fallen_players.append(ship)
             self.universe.stats.combo = 0
-            if not self.spend_reserve():
-                self.universe.stats.outcome = "defeat"
             return
         if killer is None or killer.faction != Faction.PLAYER:
             return
@@ -366,24 +369,39 @@ class ActionDirector(Director):
 
     def _measure_intensity(self, dt: float) -> None:
         """Damage increases the intensity, and so do close enemies. It decreases on its own."""
-        for player in self.universe.player_ships:
+        for player in self.living_players:
             if not math.isfinite(player.health):
                 continue
-            health = player.health + player.shield
+            health = player.health + min(player.shield, player.MAX_SHIELD)
             lost = self._previous_health.get(id(player), health) - health
             self._previous_health[id(player)] = health
             self.intensity += max(0.0, lost) / 100
         close_enemies = sum(
             1
             for enemy in self.universe.enemies_of_players()
-            if any(enemy.distance_squared_to(player) < 1500**2 for player in self.universe.player_ships)
+            if any(enemy.distance_squared_to(player) < 1500**2 for player in self.living_players)
         )
         self.intensity += min(close_enemies, 5) * 0.02 * dt
         self.intensity = max(0.0, min(1.0, self.intensity) - 0.06 * dt)
 
+    def _on_ship_spawned(self, event: ShipSpawned) -> None:
+        ship_type = type(event.ship)
+        hint = getattr(ship_type, "HINT", "")
+        if hint and ship_type not in self._known_types and are_hostile(event.ship.faction, Faction.PLAYER):
+            self._known_types.add(ship_type)
+            self._hints.append(f"{ship_type.NAME}: {hint}")
+
+    def _show_hints(self, dt: float) -> None:
+        self._hint_timer -= dt
+        if self._hints and self._hint_timer <= 0:
+            self._hint_timer = HINT_SECONDS
+            self.announce(self._hints.pop(0), Color("white"), HINT_SECONDS)
+
     def heal_players(self, amount: float) -> None:
-        """Repair every player, even damage that normally isn't repairable. Also refuels a bit."""
-        for player in self.universe.player_ships:
+        """Repair every living player, even damage that normally isn't repairable. Also refuels a bit."""
+        for player in self.living_players:
+            if player.health <= 0:
+                continue
             player.max_repair_health = max(
                 player.max_repair_health, min(player.MAX_HEALTH, player.max_repair_health + amount)
             )
@@ -394,8 +412,12 @@ class ActionDirector(Director):
         """Let a player continue in a new ship: A short invulnerability, and a shockwave to get some space."""
         # (Otherwise, the universe would ignore the second time it gets destroyed)
         self.universe._destroyed_players.discard(id(player))  # noqa: SLF001
+        partner = min(self.living_players, key=player.distance_squared_to)
+        if partner.health > 0 and partner.distance_to(player) > PULL_DISTANCE:
+            player._shift(partner.pos_relative_to(player) + self.find_spot(partner, 600, 1800))  # noqa: SLF001
+            player._add_vel(partner.vel_relative_to(player))  # noqa: SLF001
         player.health = player.max_repair_health = player.MAX_HEALTH
-        player.shield = player.MAX_SHIELD
+        player.shield = RESPAWN_SHIELD
         player.fuel = FUEL
         player.last_attacker = None
         player.status_effects.clear()
@@ -441,7 +463,7 @@ class ActionDirector(Director):
             )
             too_close = any(
                 (player.pos_relative_to(anchor) - spot).length_squared() < (min_distance * 0.7) ** 2
-                for player in self.universe.player_ships
+                for player in self.living_players
                 if player is not anchor and player.targetable
             )
             if not too_close and self.is_clear(anchor, spot, clearance):
@@ -454,7 +476,7 @@ class ActionDirector(Director):
 
     def nearest_player(self, pos: Pos) -> PlayerShip:
         """Return the closest player."""
-        return min(self.universe.player_ships, key=pos.distance_squared_to)
+        return min(self.living_players, key=pos.distance_squared_to)
 
     def spawn(
         self, types: Iterable[ShipType], anchor: PosVel, offset: Vec2, faction: Faction | None = None
@@ -496,7 +518,8 @@ class ActionDirector(Director):
         self, faction: Faction, threat: float, anchor: PosVel, offset: Vec2, max_threat: float = math.inf
     ) -> list[BulletEnemy]:
         """Spawn a mixed group of a faction's ships, worth about `threat`."""
-        if faction != Faction.RAIDER and random.random() < SPAWNER_CHANCE:
+        # Navy ships only work well in squads
+        if faction == Faction.NAVY or (faction == Faction.PIRATE and random.random() < SPAWNER_CHANCE):
             spawner = spawn_pirate_raid if faction == Faction.PIRATE else spawn_navy_squad
             ships = spawner(self.universe, anchor, offset, max(1, round(threat)))
             self.settle(ships, anchor)
@@ -586,7 +609,7 @@ class ActionDirector(Director):
         That's hard to notice, because everybody is affected in the same way. But without it, chases would always
         end in the emptiness of interstellar space.
         """
-        star, players = self.universe.star, self.universe.player_ships
+        star, players = self.universe.star, self.living_players
         if star is None or not players or not players[0].targetable:
             return
         delta = players[0].pos_relative_to(star)
@@ -597,31 +620,6 @@ class ActionDirector(Director):
         if players[0].vel_relative_to(star).dot(inwards) < DRIFT_SPEED:
             for ship in self.universe.ships:
                 ship._add_vel(inwards * DRIFT_ACCELERATION * dt)  # noqa: SLF001
-
-    # Fire discipline
-
-    def _on_ship_spawned(self, event: ShipSpawned) -> None:
-        self._arrival_time[id(event.ship)] = self.universe.time
-
-    def max_shooters(self) -> int:
-        """Return how many automatic guns may shoot at the same player at once."""
-        return 3
-
-    def _discipline_fire(self) -> None:
-        """Hold back some automatic guns, so that being targeted by a whole fleet doesn't mean instant death."""
-        now = self.universe.time
-        shooters = dict.fromkeys(map(id, self.universe.player_ships), 0)
-        # The closest ones have priority
-        ships = [s for s in self.universe.ai_ships if s._SHIP_GUN_COOLDOWN < AUTOMATIC_GUN_COOLDOWN]  # noqa: SLF001
-        for ship in sorted(ships, key=lambda s: s.distance_squared_to(s.target)):
-            age = now - self._arrival_time.get(id(ship), 0.0)
-            hold = age < HOLD_FIRE_AFTER_SPAWN or age % BURST_PERIOD > BURST_SECONDS
-            target = id(ship.target)
-            if not hold and target in shooters:
-                shooters[target] += 1
-                hold = shooters[target] > self.max_shooters()
-            if hold:
-                ship.gun_cooldown_timer = max(ship.gun_cooldown_timer, TICK_SECONDS * 1.2)
 
     # Encounters
 
@@ -650,7 +648,7 @@ class ActionDirector(Director):
                 camera.draw_ring(encounter.color, target, (900 if minimap else 80 + target.radius) * pulse)
                 if minimap:
                     continue
-                for player in self.universe.player_ships:
+                for player in self.living_players:
                     direction = target.pos_relative_to(player)
                     if player.targetable and direction.length_squared() > 1200**2:
                         camera.draw_arrow(encounter.color, Pos(player, direction.normalize() * 110), direction, 25)
@@ -936,7 +934,7 @@ class Bounty(Encounter):
                 self.director.announce(f"Bounty collected: +{self.SCORE}", GOLD_COLOR)
                 self.win()
             else:
-                self.director.announce("Somebody else got the bounty.", INFO_COLOR)
+                self.director.announce("The bounty is gone, somebody else was faster.", INFO_COLOR)
                 self.done = True
 
     def on_timeout(self) -> None:
@@ -1092,7 +1090,7 @@ class Derelict(Encounter):
             self.director.announce("The derelict was destroyed.", INFO_COLOR)
             self.done = True
             return
-        if any(p.distance_to(self.wreck) < self.SALVAGE_DISTANCE for p in self.universe.player_ships):
+        if any(p.distance_to(self.wreck) < self.SALVAGE_DISTANCE for p in self.director.living_players):
             self.progress += dt
         if self.progress >= self.SALVAGE_SECONDS:
             self.finish()
@@ -1243,12 +1241,8 @@ class SurvivalDirector(ActionDirector):
         """Return the total threat of a wave."""
         wave = max(1, wave)
         base = 3.5 + 2.3 * wave + 0.05 * wave**2
-        players = 1 + 0.6 * (len(self.universe.player_ships) - 1)
+        players = 1 + 0.6 * (len(self.living_players) - 1)
         return base * self.TENSION[(wave - 1) % self.WAVES_PER_BOSS] * self.skill * players
-
-    def max_shooters(self) -> int:
-        """Start easy."""
-        return 1 + (self.universe.stats.wave + 2) // 4
 
     def wave_enemies(self) -> list[BulletEnemy]:
         """Return all enemies that have to be destroyed to finish the wave."""
@@ -1297,7 +1291,7 @@ class SurvivalDirector(ActionDirector):
 
     def _start_boss_wave(self, budget: float) -> None:
         wave = self.universe.stats.wave
-        anchor = random.choice(self.universe.player_ships)
+        anchor = random.choice(self.living_players)
         spot = self.find_spot(anchor, 2800, 3600, clearance=400)
         self.boss, name = self.spawn_boss(anchor, spot, wave // self.WAVES_PER_BOSS - 1)
         self.theme = Theme("Boss", name, factions=(self.boss.faction,))
@@ -1352,7 +1346,7 @@ class SurvivalDirector(ActionDirector):
         if not self.squads:
             return
         squad = self.squads.pop(0)
-        anchor = random.choice(self.universe.player_ships)
+        anchor = random.choice(self.living_players)
         ships = self.spawn(squad.types, anchor, self.find_spot(anchor, *SPAWN_DISTANCE, squad.angle), squad.faction)
         if squad.aces:
             for ship in ships:
@@ -1398,14 +1392,14 @@ class SurvivalDirector(ActionDirector):
         self.add_score(bonus)
         self.announce(text, GOOD_COLOR)
         # Damaged players get a longer break
-        fitness = min(min(1.0, player.health / player.MAX_HEALTH) for player in self.universe.player_ships)
+        fitness = min(min(1.0, player.health / player.MAX_HEALTH) for player in self.living_players)
         self.breather = 4.0 + 5.0 * (1 - fitness) + (3.0 if self.is_boss_wave else 0.0)
         self.boss = None
         self.linger = 0.0
 
     def adapt_skill(self) -> None:
         """Make the game harder for good players, and easier for struggling ones."""
-        fitness = min(min(1.0, player.health / player.MAX_HEALTH) for player in self.universe.player_ships)
+        fitness = min(min(1.0, player.health / player.MAX_HEALTH) for player in self.living_players)
         if self.ships_lost_in_wave > 0:
             self.skill *= 0.85
         elif fitness > 0.6 and self.wave_seconds < 60:  # noqa: PLR2004
@@ -1424,7 +1418,6 @@ class SurvivalDirector(ActionDirector):
 
     def spend_reserve(self) -> bool:
         """Use one of the reserve ships."""
-        self.ships_lost_in_wave += 1
         if self.reserves <= 0:
             return False
         self.reserves -= 1
@@ -1432,10 +1425,18 @@ class SurvivalDirector(ActionDirector):
         self.announce(f"Ship lost! Launching a reserve ship, {left}", BAD_COLOR)
         return True
 
+    def on_ship_destroyed(self, event: ShipDestroyed) -> None:
+        """Remember how the wave went."""
+        super().on_ship_destroyed(event)
+        if isinstance(event.ship, PlayerShip):
+            self.ships_lost_in_wave += 1
+
     def encounter_won(self, encounter: Encounter) -> None:
-        """Give points and repairs."""
+        """Give points, repairs, and a pickup."""
         self.add_score(encounter.SCORE)
         self.heal_players(25)
+        player = random.choice(self.living_players)
+        spawn_pickup(self.universe, player, vector(400, random.uniform(0, 360)), Vec2(0, 0))
 
 
 @dataclass
@@ -1546,8 +1547,9 @@ class Assault(Encounter):
         self.director.announce(f"{SIDE_ADJECTIVES[self.faction]} assault! Shoot down {self.KILLS}!", BAD_COLOR, 5.0)
 
     def on_ship_destroyed(self, event: ShipDestroyed) -> None:
-        """Count, no matter who destroyed it."""
-        if event.ship.faction == self.faction and not self.done:
+        """Count, no matter who shot it down."""
+        # (Smugglers who escape are "destroyed" without a killer)
+        if event.ship.faction == self.faction and event.killer is not None and not self.done:
             self.kills += 1
             if self.kills >= self.KILLS:
                 self.director.announce("The assault is broken!", GOOD_COLOR)
@@ -1979,6 +1981,9 @@ class SpectateDirector(BattleDirector):
 
     def add_score(self, points: float) -> None:
         """Ignore points, nobody is playing."""
+
+    def _show_hints(self, dt: float) -> None:
+        """Don't explain how to fight, nobody is playing."""
 
     def finish_battle(self, winner: Side, loser: Side) -> None:
         """Count the win. The game goes on."""
