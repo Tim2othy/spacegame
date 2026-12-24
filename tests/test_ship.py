@@ -1,10 +1,10 @@
+from collections import defaultdict
 from math import tau
 
 from pygame.math import Vector2 as Vec2
 
-from src.physics import PosVel
-from src.ship import PlayerConfig, PlayerShip, RotationState, Ship, ShipConfig, ThrustState
-from src.ship import ShipInputTank
+from physics import PosVel
+from ship import PlayerConfig, PlayerShip, RotationState, Ship, ShipConfig, ThrustState
 
 EPSILON = 1e-8
 
@@ -34,7 +34,7 @@ def test_shooting() -> None:
 
 def test_movement() -> None:
     ship = PlayerShip(ORIGIN, PlayerConfig(relative_pos=Vec2(0, 0)))
-    ship.increment_rot_counters(RotationState.LEFT)
+    ship.rotation_state = RotationState.LEFT
     ship.step(0.01)
     ship.thrust_state = ThrustState.FORWARD
     ship.step(0.01)
@@ -44,16 +44,15 @@ def test_movement() -> None:
 
 def test_ship_rotation() -> None:
     """
-    Rotate ship by calling rotating(True, False) until
+    Rotate ship by holding the left-key until
     ship.angle reaches ~70. Then release the input, allow the ship to decelerate,
     and verify that the final angle settles near 140°.
     """
     ship = PlayerShip(ORIGIN, PlayerConfig(relative_pos=Vec2(0, 0)))
 
     for _ in range(5000):
-        if ship.angle < 70:
-            ship.increment_rot_counters(RotationState.LEFT)
-
+        keys = defaultdict(bool, {ship.ship_input.thruster_L: ship.angle < 70})
+        ship.handle_input(keys)
         ship.step(0.01)
         if abs(ship.angular_velocity) < 0.01 and ship.rotation_state == RotationState.NONE:
             break

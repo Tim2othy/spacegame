@@ -6,6 +6,7 @@ import asyncio
 import platform
 import sys
 from dataclasses import fields
+from enum import Enum
 from typing import TYPE_CHECKING
 
 import pygame
@@ -21,6 +22,9 @@ if TYPE_CHECKING:
 
 SCREEN_SIZE = pygame.math.Vector2(1700, 1000)
 MINIMAP_SIZE = pygame.math.Vector2(200, 200)
+STEP_SECONDS = 0.01
+MAX_FRAME_SECONDS = 0.05  # If the computer is too slow, the game slows down instead of simulating in huge steps
+MAX_FPS = 120
 
 
 async def get_font_screen_surface() -> tuple[Surface, Font]:
@@ -66,6 +70,7 @@ async def main() -> None:
 
         universe, players_and_cameras, minimap_camera, player_count = await init_game()
         running = True
+        unsimulated_seconds = 0.0
 
         while running:
             if any(e.type == pygame.QUIT for e in pygame.event.get()):
@@ -73,7 +78,7 @@ async def main() -> None:
                 keep_playing = False
                 break
 
-            dt = clock.tick() / 1_000
+            dt = min(clock.tick(MAX_FPS) / 1_000, MAX_FRAME_SECONDS)
 
             # Draw each camera's view
             for player, camera in players_and_cameras:
@@ -90,12 +95,16 @@ async def main() -> None:
                 minimap_camera.step()
                 universe.draw(camera)
                 universe.draw_text(camera, player, clock.get_fps())
+                universe.draw_hud(camera, player)
 
-            universe.handle_input(pygame.key.get_pressed())
-            universe.step(dt)
+            unsimulated_seconds += dt * universe.time_scale
+            while unsimulated_seconds >= STEP_SECONDS:
+                unsimulated_seconds -= STEP_SECONDS
+                universe.handle_input(pygame.key.get_pressed())
+                universe.step(STEP_SECONDS)
 
             minimap_camera.start_drawing_new_frame()
-            universe.draw(minimap_camera)
+            universe.draw(minimap_camera, minimap=True)
             pygame.display.flip()
             await asyncio.sleep(0)
 
@@ -106,6 +115,13 @@ async def main() -> None:
 
     pygame.quit()
     sys.exit()
+
+
+def option_label(value: bool | Enum) -> str:  # noqa: FBT001
+    """Return how an option's value is displayed in the menu."""
+    if isinstance(value, Enum):
+        return str(value.value)
+    return "On" if value else "Off"
 
 
 async def show_menu(screen: Surface, options: UniverseOptions, font: Font) -> UniverseOptions:
@@ -124,7 +140,7 @@ async def show_menu(screen: Surface, options: UniverseOptions, font: Font) -> Un
         for i, field in enumerate(option_fields):
             color = (255, 255, 255) if i == option_selection_ix else (100, 100, 100)
             option_text = font.render(
-                f"{field.name}: <{'On' if getattr(options, field.name) else 'Off'}>", antialias=True, color=color
+                f"{field.name}: <{option_label(getattr(options, field.name))}>", antialias=True, color=color
             )
             screen.blit(option_text, option_text.get_rect(center=(SCREEN_SIZE[0] / 2, SCREEN_SIZE[1] / 3 + i * 50)))
 
@@ -147,7 +163,14 @@ async def show_menu(screen: Surface, options: UniverseOptions, font: Font) -> Un
                     field = option_fields[option_selection_ix]
                     # TODO: Since we already have a `field: Field`, is there something more
                     # idiomatic than setattr, getattr?
-                    setattr(options, field.name, not getattr(options, field.name))
+                    old_value = getattr(options, field.name)
+                    if isinstance(old_value, Enum):
+                        values = list(type(old_value))
+                        step = 1 if event.key == pygame.K_RIGHT else -1
+                        new_value = values[(values.index(old_value) + step) % len(values)]
+                    else:
+                        new_value = not old_value
+                    setattr(options, field.name, new_value)
         await asyncio.sleep(0)
 
 

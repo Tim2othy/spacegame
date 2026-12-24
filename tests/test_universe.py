@@ -5,9 +5,9 @@ from math import isclose
 import pytest
 from pygame.math import Vector2 as Vec2
 
-from src.physics import PosVel
-from src.ship import PlayerConfig, PlayerShip
-from src.universe import Planet, PlanetConfig, Universe
+from physics import PosVel
+from ship import PlayerConfig, PlayerShip, ShipInputTank
+from universe import Planet, PlanetConfig, Universe
 
 
 def test_mutual_bounce(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -155,7 +155,7 @@ def test_gravitational_well() -> None:
         pos = Vec2(0, 0)
         pos.from_polar((12_500, 360 * i / num_disks))
         if i % 4 == 0 or i % 3 == 0:
-            ship_config = PlayerConfig(relative_pos=pos, relative_vel=Vec2(100, -200), ship_input=ShipInput.wasd())
+            ship_config = PlayerConfig(relative_pos=pos, relative_vel=Vec2(100, -200), ship_input=ShipInputTank.wasd())
             universe.add_player(ship_config, relative_to=big_planet)
         else:
             universe.add_planet(

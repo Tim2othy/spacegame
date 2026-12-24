@@ -12,6 +12,7 @@ from physics import BasicAI, Mover, Pos, PosVel, ThrustState
 if TYPE_CHECKING:
     from camera import Camera
     from ship import Ship
+    from universe import Universe
 
 # Damage
 BULLET_DAMAGE = 16
@@ -32,25 +33,46 @@ ROCKET_TIMES_HOMES = 3
 
 FLARE_COLOR = Color("yellow")
 
-PROJECTILE_LIFETIME = 40.0  # Lifetime in seconds
+PROJECTILE_LIFETIME = 5.0  # Lifetime in seconds
+ROCKET_LIFETIME = 14.0
+MISSILE_LIFETIME = 32.0
+FLARE_LIFETIME = 10.0
 
 
 class Bullet(Mover):
     """A triangular bullet."""
 
-    DAMAGE = BULLET_DAMAGE
+    DAMAGE: float = BULLET_DAMAGE
+    LIFETIME: float = PROJECTILE_LIFETIME
+    BLAST_RADIUS: float = 0.0
+    """If > 0, the projectile explodes, damaging everything in that radius, instead of just what it hits."""
+    PIERCING = False
+    """Whether the projectile survives hitting ships. Hits each ship at most once."""
 
     def __init__(self, relative_to: PosVel, relative_pos: Vec2, relative_vel: Vec2, color: Color) -> None:
         """Create a new basic Bullet."""
         super().__init__(relative_to, relative_pos, relative_vel, 1.0)
         self.color = Color(color)
         self.relative_vel = relative_vel
-        self.lifetime = PROJECTILE_LIFETIME
+        self.lifetime: float = self.LIFETIME
+        self.age: float = 0.0
+        self.owner: Ship | None = None
+        self.already_hit: set[int] = set()
 
     def step(self, dt: float) -> None:
         """Update the bullet's position and decrease its lifetime."""
         super().step(dt)
         self.lifetime -= dt
+        self.age += dt
+
+    def on_step(self, universe: Universe, dt: float) -> None:
+        """Run logic that needs the universe. Called once per step."""
+
+    def on_hit(self, universe: Universe, ship: Ship) -> None:
+        """React to having hit a ship. The ship has already been damaged."""
+
+    def on_expired(self, universe: Universe) -> None:
+        """React to running out of lifetime without having hit anything."""
 
     def is_expired(self) -> bool:
         """Check if the bullet's lifetime has expired."""
@@ -73,6 +95,7 @@ class Rocket(Bullet):
     HOMING_DURATION = ROCKET_HOMING_DURATION
     NONHOMING_DURATION = ROCKET_NONHOMING_DURATION
     DAMAGE = ROCKET_DAMAGE
+    LIFETIME = ROCKET_LIFETIME
     CYCLE_DURATION = HOMING_DURATION + NONHOMING_DURATION
 
     def __init__(
@@ -136,6 +159,7 @@ class Missile(Rocket):
     THRUST = MISSILE_HOMING_THRUST
     HOMING_DURATION = MISSILE_HOMING_DURATION
     DAMAGE = MISSILE_DAMAGE
+    LIFETIME = MISSILE_LIFETIME
 
     def draw(self, camera: Camera, color: Color | None = None) -> None:
         """Draw `self` on `camera`."""
@@ -160,6 +184,7 @@ class Flare(Bullet):
     """A round bullet, designed to distract other bullets, but also capable of harming enemies."""
 
     DAMAGE = FLARE_DAMAGE
+    LIFETIME = FLARE_LIFETIME
 
     def __init__(self, relative_to: PosVel, relative_pos: Vec2, relative_vel: Vec2) -> None:
         """Create a new flare."""

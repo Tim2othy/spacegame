@@ -10,7 +10,11 @@ from pygame import Color
 from pygame.math import Vector2 as Vec2
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from camera import Camera
+    from ship import Ship
+    from universe import Universe
 
 GRAY = Color("gray")
 
@@ -182,6 +186,23 @@ class Disk(PosVel):
         """
         return self.distance_squared_to(other) < (self.radius + other.radius) ** 2
 
+    def swept_intersects_disk(self, other: Disk, dt: float) -> bool:
+        """Determine whether `self` intersected `other` at any time during the last `dt` seconds.
+
+        Unlike `intersects_disk`, this catches fast objects that skipped past each other within one step.
+        """
+        radii_squared = (self.radius + other.radius) ** 2
+        delta = other.pos_relative_to(self)
+        if delta.length_squared() < radii_squared:
+            return True
+        vel = other.vel_relative_to(self)
+        speed_squared = vel.length_squared()
+        if speed_squared == 0:
+            return False
+        # delta(t) = delta - vel * t, with t in [0, dt] being the time before now. Find the closest approach.
+        time_ago = max(0.0, min(dt, delta.dot(vel) / speed_squared))
+        return (delta - vel * time_ago).length_squared() < radii_squared
+
     def bounce_disks(self, other: Disk) -> float | None:
         """Bounce two disks off each other if they are overlapping.
 
@@ -240,6 +261,62 @@ class Disk(PosVel):
         """Apply velocity to `self` and angular velocity to `self`."""
         self.angle += self.angular_velocity * dt
         super().step(dt)
+
+
+class Body(Disk):
+    """A destructible disk that isn't a ship: Asteroids, mines, stations, …
+
+    Ships bounce off of it, projectiles hit it, gravity affects it.
+    """
+
+    HEALTH = 50.0
+
+    def __init__(
+        self, relative_to: PosVel, relative_pos: Vec2, relative_vel: Vec2, radius: float, color: Color = GRAY
+    ) -> None:
+        """Create a new Body with full health."""
+        super().__init__(relative_to, relative_pos, relative_vel, radius, color)
+        self.health: float = self.HEALTH
+        self.last_attacker: Ship | None = None
+
+    def suffer_damage(self, damage: float, attacker: Ship | None = None) -> None:
+        """Lose health. The universe removes `self` once there's none left."""
+        if damage > 0:
+            self.health -= damage
+            self.last_attacker = attacker or self.last_attacker
+
+    def on_step(self, universe: Universe, dt: float) -> None:
+        """Run logic that needs the universe. Called once per step."""
+
+    def on_destroyed(self, universe: Universe) -> None:
+        """React to having been destroyed. `self` has already been removed from `universe`."""
+
+
+class SpatialGrid[D: Disk]:
+    """Quickly finds disks that might be near some position."""
+
+    def __init__(self, origin: Pos, cell_size: float, margin: float) -> None:
+        """Create an empty grid. Disks are found from up to `margin` away from their edge."""
+        self._origin = origin
+        self._cell_size = cell_size
+        self._margin = margin
+        self._cells: dict[tuple[int, int], list[D]] = {}
+
+    def insert(self, disk: D) -> None:
+        """Insert a disk at its current position."""
+        pos = disk.pos_relative_to(self._origin)
+        reach = disk.radius + self._margin
+        size = self._cell_size
+        for x in range(math.floor((pos.x - reach) / size), math.floor((pos.x + reach) / size) + 1):
+            for y in range(math.floor((pos.y - reach) / size), math.floor((pos.y + reach) / size) + 1):
+                self._cells.setdefault((x, y), []).append(disk)
+
+    def near(self, pos: Pos) -> Iterable[D]:
+        """Return every disk whose edge is at most `margin` away from pos, and some that are further away."""
+        if not self._cells:
+            return ()
+        delta = pos.pos_relative_to(self._origin)
+        return self._cells.get((math.floor(delta.x / self._cell_size), math.floor(delta.y / self._cell_size)), ())
 
 
 class Mover(Disk):

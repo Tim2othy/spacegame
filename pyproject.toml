@@ -43,6 +43,7 @@ lint = [
 
 [tool.pytest.ini_options]
 addopts = "--doctest-modules -n auto"
+pythonpath = ["src"]
 
 [tool.black]
 line-length = 120

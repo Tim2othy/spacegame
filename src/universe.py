@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
+from enum import Enum
 from itertools import chain
 from typing import TYPE_CHECKING, TypeVar
 
@@ -12,23 +13,54 @@ import pygame
 from pygame import Color
 from pygame.math import Vector2 as Vec2
 
-from physics import GRAVITATIONAL_CONSTANT, Disk, Particle, Pos, PosVel
+from director import create_director
+from effects import EffectSystem
+from events import (
+    BodyDestroyed,
+    EventBus,
+    Explosion,
+    GameStats,
+    ProjectileHit,
+    ShipBounced,
+    ShipDestroyed,
+    ShipSpawned,
+    ShotFired,
+)
+from hazards import HazardSystem
+from hud import HudSystem
+from physics import GRAVITATIONAL_CONSTANT, Body, Disk, Particle, Pos, PosVel, SpatialGrid
+from powerups import PowerupSystem
 from profiler import global_profiler
-from projectiles import Missile, Rocket
-from ship import BulletEnemy, EnemyConfig, MissileEnemy, PlayerConfig, PlayerShip, RocketEnemy, ShipInputTank, ShipInputAbsolute
+from projectiles import Rocket
+from ship import (
+    RETARGET_INTERVAL,
+    BulletEnemy,
+    EnemyConfig,
+    PlayerConfig,
+    PlayerShip,
+    Ship,
+    ShipInputAbsolute,
+    ShipInputTank,
+)
+from sounds import SoundSystem
+from weapons import WeaponSystem
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from camera import Camera
     from projectiles import Bullet
-    from ship import Ship
+    from systems import System
 
 GENERAL_PLANET_RADIUS_PMR = 1.55  # Makes Planets smaller
 SIGMA_PLANET_RADIUS = 0.24
 ORBIT_CORRELATION_FACTOR = 0.05
+ORBIT_CLEARANCE = 1.5  # How many of its radii a planet stays away from its neighbors' orbits
 GRID_COLOR = Color("darkgreen")
 RADIAL_LINE_SPACING = 1500
+MAX_PARTICLES = 1500
+INTERCEPTION_RADIUS = 10.0
+EXPLOSION_PUSH = 150.0
 
 
 class Star(Disk):
@@ -68,6 +100,15 @@ class Planet(Disk):
 type PlanetChunk = tuple[int, int]
 
 
+class GameMode(Enum):
+    """What kind of game to play. The values are shown in the menu."""
+
+    CLASSIC = "Classic"
+    SURVIVAL = "Survival"
+    BATTLE = "Fleet battle"
+    SPECTATE = "Spectate battle"
+
+
 @dataclass
 class UniverseOptions:
     """Options for creating pre-made universes.
@@ -76,14 +117,20 @@ class UniverseOptions:
         small (bool): Whether the universe should be small
         splitscreen (bool): Whether there should be one or two players
         invincible (bool): Whether players should be invincible
+        mode (GameMode): What kind of game to play
+        hazards (bool): Whether there are asteroids, black holes, etc.
+        sound (bool): Whether to play sounds
 
     """
 
+    mode: GameMode = GameMode.SURVIVAL
     small: bool = False
     splitscreen: bool = False
     invincible: bool = False
     use_dvorak: bool = True
     use_tank_controls: bool = True
+    hazards: bool = True
+    sound: bool = True
 
 
 T = TypeVar("T", bound=BulletEnemy)
@@ -127,6 +174,62 @@ class Universe:
         self._planet_chunks: dict[PlanetChunk, list[Planet]] = {}
 
         self._particles: list[Particle] = []
+        self._orphaned_projectiles: list[Bullet] = []
+        """Projectiles whose ship was destroyed."""
+
+        self._destroyed_players: set[int] = set()
+
+        self.bodies: list[Body] = []
+        self.events = EventBus()
+        self.stats = GameStats()
+        self.time: float = 0.0
+        self.time_scale: float = 1.0
+        """The main loop runs the universe this much faster. Meant for short slow-motion effects."""
+        self.systems: list[System] = []
+
+    @property
+    def star(self) -> Star | None:
+        """The star at the center, if there is one."""
+        return self.__star if isinstance(self.__star, Star) else None
+
+    @property
+    def origin(self) -> PosVel:
+        """The center of the universe, for placing things relative to. Exists even if there's no star."""
+        return self.__star
+
+    @property
+    def player_ships(self) -> list[PlayerShip]:
+        """All player-ships."""
+        return self._player_ships
+
+    @property
+    def ai_ships(self) -> list[BulletEnemy]:
+        """All AI-ships, including the ones allied to the player."""
+        return self._enemy_ships
+
+    @property
+    def ships(self) -> list[Ship]:
+        """All ships."""
+        return [*self._player_ships, *self._enemy_ships]
+
+    @property
+    def planets(self) -> list[Planet]:
+        """All planets."""
+        return list(chain(*self._planet_chunks.values()))
+
+    def enemies_of_players(self) -> list[BulletEnemy]:
+        """Return all AI-ships that are hostile to the player(s)."""
+        if not self._player_ships:
+            return []
+        return [ship for ship in self._enemy_ships if ship.is_hostile_to(self._player_ships[0])]
+
+    def add_system(self, system: System) -> None:
+        """Add a system, which will be stepped and drawn from now on."""
+        self.systems.append(system)
+
+    def add_body(self, body: Body) -> None:
+        """Add a destructible body."""
+        self.bodies.append(body)
 
     @staticmethod
     def from_options(options: UniverseOptions) -> tuple[Universe, list[PlayerShip]]:
@@ -138,7 +241,9 @@ class Universe:
         ShipInput = ShipInputTank if options.use_tank_controls else ShipInputAbsolute
 
         universe = Universe(star_size, 1000)
-        player_input = ShipInput.dvorak() if options.use_dvorak else ShipInput.arrows()
+        # The keys of dvorak() and wasd() overlap.
+        use_dvorak = options.use_dvorak and not options.splitscreen
+        player_input = ShipInput.dvorak() if use_dvorak else ShipInput.arrows()
         player_pos = 2 * Vec2(star_size + 100, star_size + 100)
         player_ships = [universe.add_player(PlayerConfig(relative_pos=player_pos, ship_input=player_input))]
 
@@ -152,20 +257,17 @@ class Universe:
             for player in player_ships:
                 player.health = float("inf")
 
-        enemies = [BulletEnemy, RocketEnemy, MissileEnemy]
-        if not options.small:
-            spawn_weights = [0.4, 0.3, 0.3]
-            enemies.append(random.choices([BulletEnemy, RocketEnemy, MissileEnemy], spawn_weights)[0])
-
-        for enemy in enemies:
-            random_radius = random.uniform(star_size * 3 + 100, star_size * 7 + 100)
-            random_angle = random.uniform(0, 360)
-            vec = Vec2(0, 0)
-            vec.from_polar((random_radius, random_angle))
-            targeting = random.choice(player_ships)
-            universe.add_enemy(EnemyConfig(relative_pos=vec, target_ship=targeting), enemy)
-
         universe.add_planets(num_planets)
+
+        universe.add_system(EffectSystem(universe))
+        universe.add_system(WeaponSystem(universe))
+        universe.add_system(PowerupSystem(universe))
+        if options.hazards:
+            universe.add_system(HazardSystem(universe))
+        universe.add_system(create_director(universe, options.mode.value))
+        if options.sound:
+            universe.add_system(SoundSystem(universe))
+        universe.add_system(HudSystem(universe))
 
         return universe, player_ships
 
@@ -185,6 +287,7 @@ class Universe:
         """
         ship = ship_type(relative_to or self.__star, ship_config)
         self._enemy_ships.append(ship)
+        self.events.emit(ShipSpawned(ship))
         return ship
 
     def add_planet(self, planet_config: PlanetConfig, *, relative_to: None | PosVel = None) -> Planet:
@@ -227,10 +330,12 @@ class Universe:
 
         for _ in range(num_planets):
             # random variables
-            semi_major_axis = current_min_a * random.uniform(1.0, 1.25)
+            eccentricity = random.betavariate(1, 15)
+            # Even this planet's periastron, a * (1-e), has to be further away than the previous planet's apastron.
+            semi_major_axis = current_min_a / (1 - eccentricity) * random.uniform(1.0, 1.15)
             radius_mu = specific_radius_pmr + ORBIT_CORRELATION_FACTOR * math.log(semi_major_axis)
             radius_planet = min(random.lognormvariate(radius_mu, SIGMA_PLANET_RADIUS), self.max_nonstar_size / 2)
-            eccentricity = random.betavariate(1, 15)
+            semi_major_axis += ORBIT_CLEARANCE * radius_planet / (1 - eccentricity)
             true_anomaly = random.uniform(0, 2 * math.pi)
             orbit_direction = random.uniform(0, 2 * math.pi)
             planet_angle = random.choice([90, 270])
@@ -251,7 +356,7 @@ class Universe:
 
             # Update current_min_a to just beyond this planet's apastron to avoid overlapping orbits:.
             r_a = semi_major_axis * (1 + eccentricity)
-            current_min_a = r_a + radius_planet
+            current_min_a = r_a + ORBIT_CLEARANCE * radius_planet
         return planets
 
     def _nearby_planets(self, pos: Pos) -> Iterator[Planet]:
@@ -293,7 +398,7 @@ class Universe:
     @global_profiler.profile_method
     def apply_gravity(self, dt: float) -> None:
         """Apply gravity to all of `self`'s objects."""
-        for pobj in chain(self._player_ships, self._enemy_ships, *self._planet_chunks.values()):
+        for pobj in chain(self._player_ships, self._enemy_ships, self.bodies, *self._planet_chunks.values()):
             self.apply_gravity_to(pobj, dt)
 
     @global_profiler.profile_method
@@ -310,18 +415,37 @@ class Universe:
                     other_ship.suffer_damage(damage)
                     self.create_particles_on_disk(ship, other_ship, 25, other_ship.color, 100)
                     self.create_particles_on_disk(other_ship, ship, 25, ship.color, 100)
+                    self.events.emit(ShipBounced(ship, other_ship, damage))
+                    self.events.emit(ShipBounced(other_ship, ship, damage))
 
             for planet in self._nearby_planets(ship):
                 damage = ship.bounce_disks(planet)
                 if damage is not None:
                     ship.suffer_damage(damage)
                     self.create_particles_on_disk(planet, ship, 25, ship.color, 100)
+                    self.events.emit(ShipBounced(ship, planet, damage))
 
             if isinstance(self.__star, Star):
                 damage = ship.bounce_disks(self.__star)
                 if damage is not None:
                     ship.suffer_damage(damage)
                     self.create_particles_on_disk(self.__star, ship, 25, ship.color, 100)
+                    self.events.emit(ShipBounced(ship, self.__star, damage))
+
+            for body in self.bodies:
+                damage = ship.bounce_disks(body)
+                if damage is not None:
+                    self.create_particles_on_disk(body, ship, 10, ship.color, 100)
+                    ship.suffer_damage(damage)
+                    body.suffer_damage(damage, ship)
+                    self.events.emit(ShipBounced(ship, body, damage))
+
+        # Bounce bodies
+        for body in self.bodies:
+            for planet in self._nearby_planets(body):
+                body.bounce_disks(planet)
+            if isinstance(self.__star, Star):
+                body.bounce_disks(self.__star)
 
         # Bounce planets
         for planet in chain(*self._planet_chunks.values()):
@@ -332,34 +456,107 @@ class Universe:
                 planet.bounce_disks(self.__star)
 
     @global_profiler.profile_method
-    def collide_bullets(self) -> None:
-        """Run bullet-collision checks and damage ships as a result."""
+    def collide_bullets(self, dt: float) -> None:
+        """Run bullet-collision checks for the last `dt` seconds, and damage ships as a result."""
+        origin = self.__star
+        planet_grid: SpatialGrid[Disk] = SpatialGrid(origin, 500, 150)
+        for planet in chain(*self._planet_chunks.values()):
+            planet_grid.insert(planet)
+        if self.star is not None:
+            planet_grid.insert(self.star)
+        target_grid: SpatialGrid[Ship | Body] = SpatialGrid(origin, 250, 150)
+        for target in chain(self.ships, self.bodies):
+            target_grid.insert(target)
+
+        # Rockets and Missiles get destroyed by other projectiles, e.g. flares.
+        projectile_grid: SpatialGrid[Bullet] = SpatialGrid(origin, 50, INTERCEPTION_RADIUS)
+        owners = [*self.ships, None]
+        homing = [p for ship in self.ships for p in ship.projectiles if isinstance(p, Rocket)]
+        homing += [p for p in self._orphaned_projectiles if isinstance(p, Rocket)]
+        if homing:
+            for projectile in chain(self._orphaned_projectiles, *(ship.projectiles for ship in self.ships)):
+                projectile_grid.insert(projectile)
 
         def projectile_check(projectile: Bullet) -> bool:
             """Check for collision and return whether the projectile should stay alive."""
-            if projectile.is_expired() or (isinstance(self.__star, Star) and self.__star.intersects_disk(projectile)):
+            # Don't look at where the projectile would have been before it was fired: Inside of its owner.
+            sweep = min(dt, projectile.age)
+            if projectile.is_expired():
+                projectile.on_expired(self)
+                if projectile.BLAST_RADIUS > 0:
+                    self.explode(projectile, projectile.BLAST_RADIUS, projectile.DAMAGE, projectile.owner)
                 return False
-            for planet in self._nearby_planets(projectile):
-                if planet.intersects_disk(projectile):
+            for planet in planet_grid.near(projectile):
+                if planet.swept_intersects_disk(projectile, sweep):
                     self.create_particles_on_disk(planet, projectile, 5, projectile.color, 250)
+                    if projectile.BLAST_RADIUS > 0:
+                        self.explode(projectile, projectile.BLAST_RADIUS, projectile.DAMAGE, projectile.owner)
                     return False
-            for ship in chain(self._player_ships, self._enemy_ships):
-                if ship.intersects_disk(projectile):
-                    self.create_particle_cloud(ship, 100, ship.color, 150)
-                    ship.suffer_damage(projectile.DAMAGE)
-                    return False
-                if (isinstance(projectile, Missile | Rocket)) and any(
-                    other_projectile.distance_squared_to(projectile) < 10**2
-                    for other_projectile in ship.projectiles
-                    if other_projectile is not projectile
+            for target in target_grid.near(projectile):
+                if (
+                    target.health <= 0
+                    or id(target) in projectile.already_hit
+                    or not target.swept_intersects_disk(projectile, sweep)
                 ):
-                    self.create_particle_cloud(projectile, 50, projectile.color, 200)
+                    continue
+                projectile.already_hit.add(id(target))
+                if projectile.BLAST_RADIUS > 0:
+                    self.explode(projectile, projectile.BLAST_RADIUS, projectile.DAMAGE, projectile.owner)
+                else:
+                    target.suffer_damage(projectile.DAMAGE, projectile.owner)
+                if isinstance(target, Ship):
+                    self.create_particle_cloud(target, 15, target.color, 150)
+                    projectile.on_hit(self, target)
+                    self.events.emit(ProjectileHit(target, projectile))
+                else:
+                    self.create_particles_on_disk(target, projectile, 5, projectile.color, 250)
+                if not projectile.PIERCING:
                     return False
+            if isinstance(projectile, Rocket) and any(
+                other.distance_squared_to(projectile) < INTERCEPTION_RADIUS**2
+                for other in projectile_grid.near(projectile)
+                if other is not projectile and (other.owner is not projectile.owner or not isinstance(other, Rocket))
+            ):
+                self.create_particle_cloud(projectile, 25, projectile.color, 200)
+                return False
 
             return True
 
-        for ship in chain(self._player_ships, self._enemy_ships):
-            ship.projectiles = [p for p in ship.projectiles if projectile_check(p)]
+        for owner in owners:
+            if owner is None:
+                self._orphaned_projectiles = [p for p in self._orphaned_projectiles if projectile_check(p)]
+            else:
+                owner.projectiles = [p for p in owner.projectiles if projectile_check(p)]
+
+    def explode(
+        self,
+        source: PosVel,
+        radius: float,
+        damage: float,
+        owner: Ship | None = None,
+        *,
+        color: Color | None = None,
+        hurts_owner: bool = False,
+    ) -> None:
+        """Damage every ship and body within `radius` of `source`, less so further away, and push them outwards.
+
+        Emits an `Explosion`-event. Use `damage=0` for purely cosmetic explosions.
+        """
+        self.events.emit(Explosion(source, radius, color or Color("orange")))
+        self.create_particle_cloud(source, 30, color or Color("orange"), radius)
+        if damage <= 0:
+            return
+        for target in [*self.ships, *self.bodies]:
+            if target is source or target.health <= 0 or (target is owner and not hurts_owner):
+                continue
+            delta = target.pos_relative_to(source)
+            distance = max(0.0, delta.length() - target.radius)
+            if distance >= radius:
+                continue
+            strength = 1 - distance / radius
+            target.suffer_damage(damage * max(0.25, strength), owner)
+            if delta != Vec2(0, 0):
+                target.add_impulse(delta.normalize() * strength * min(target.mass, 4200) * EXPLOSION_PUSH)
 
     def handle_input(self, keys: pygame.key.ScancodeWrapper) -> None:
         """Run input-logic for player-ships.
@@ -372,12 +569,35 @@ class Universe:
     @global_profiler.profile_method
     def step(self, dt: float) -> None:
         """Run the universe-logic, also for the object `self` contains."""
+        self.time += dt
         # Ship
         for player_ship in self._player_ships:
             player_ship.update_closest_enemy(self._enemy_ships)
         for ship in chain(self._player_ships, self._enemy_ships):
             ship.step(dt)
+        for projectile in self._orphaned_projectiles:
+            projectile.step(dt)
+        for body in self.bodies:
+            body.step(dt)
+
+        # Copies, because on_step may add things
+        for ship in self.ships:
+            ship.on_step(self, dt)
+            for projectile in list(ship.projectiles):
+                projectile.on_step(self, dt)
+            for projectile in ship.shots_fired:
+                self.events.emit(ShotFired(ship, projectile))
+            ship.shots_fired.clear()
+        for projectile in list(self._orphaned_projectiles):
+            projectile.on_step(self, dt)
+        for body in list(self.bodies):
+            body.on_step(self, dt)
+
         for enemy in self._enemy_ships:
+            enemy.retarget_timer -= dt
+            if enemy.retarget_timer <= 0 or enemy.target.health <= 0:
+                enemy.retarget_timer = RETARGET_INTERVAL
+                enemy.retarget(self.ships)
             close_objects = self._nearby_planets(enemy)
             enemy.update_closest_object(close_objects, self.__star)
 
@@ -390,13 +610,40 @@ class Universe:
                 new_planet_chunks.setdefault(new_chunk, []).append(planet)
         self._planet_chunks = new_planet_chunks
 
-        self._particles = [p for p in self._particles if p.step_and_survives(dt)]
+        self._particles = [p for p in self._particles[-MAX_PARTICLES:] if p.step_and_survives(dt)]
 
         # Physics
         self.apply_gravity(dt)
         self.apply_bounce()
-        self.collide_bullets()
-        self._enemy_ships = [ship for ship in self._enemy_ships if ship.health > 0]
+        self.collide_bullets(dt)
+        self._remove_destroyed()
+
+        for system in self.systems:
+            system.step(dt)
+
+    def _remove_destroyed(self) -> None:
+        """Remove everything without health, and tell everyone about it."""
+        # Loop, because on_destroyed can destroy more things, e.g. via explosions.
+        while dead_bodies := [body for body in self.bodies if body.health <= 0]:
+            self.bodies = [body for body in self.bodies if body.health > 0]
+            for body in dead_bodies:
+                body.on_destroyed(self)
+                self.events.emit(BodyDestroyed(body, body.last_attacker))
+        while dead_ships := [ship for ship in self._enemy_ships if ship.health <= 0]:
+            self._enemy_ships = [ship for ship in self._enemy_ships if ship.health > 0]
+            for ship in dead_ships:
+                self._destroy_ship(ship)
+        for player in self._player_ships:
+            if player.health <= 0 and id(player) not in self._destroyed_players:
+                self._destroyed_players.add(id(player))
+                self._destroy_ship(player)
+
+    def _destroy_ship(self, ship: Ship) -> None:
+        self._orphaned_projectiles += ship.projectiles
+        ship.projectiles = []
+        self.explode(ship, ship.radius * 8, 0, color=ship.color)
+        ship.on_destroyed(self)
+        self.events.emit(ShipDestroyed(ship, ship.last_attacker))
 
     def create_particles_on_disk(self, disk: Disk, projected_from: Pos, n: int, color: Color, blast_vel: float) -> None:
         """Create `n` particles on the disk's surface.
@@ -623,14 +870,14 @@ class Universe:
             text_v = texty(text_v, f"Enemy Health: {player.closest_enemy.health:.0f}")
             text_v = texty(text_v, f"Enemy Low Health: {player.closest_enemy.ai.low_health}")
         """
-        enemy_count = len(self._enemy_ships)
+        enemy_count = len(self.enemies_of_players())
         text_v = texty(text_v, f"Enemies left: {enemy_count}")
 
     @global_profiler.profile_method
     def draw_grid(self, camera: Camera) -> None:
         """Draw a polar grid centered on the star."""
         for i in range(10):
-            camera.draw_circle(GRID_COLOR, self.__star, RADIAL_LINE_SPACING * 2**i, 2)
+            camera.draw_ring(GRID_COLOR, self.__star, RADIAL_LINE_SPACING * 2**i)
 
     @global_profiler.profile_method
     def draw(self, camera: Camera, *, minimap: bool = False) -> None:
@@ -638,9 +885,14 @@ class Universe:
         if not minimap:
             self.draw_background(camera)
             self.draw_grid(camera)
+        for system in self.systems:
+            system.draw_background(camera, minimap=minimap)
 
-        for obj in chain(*self._planet_chunks.values(), self._enemy_ships, self._player_ships):
+        for obj in chain(*self._planet_chunks.values(), self.bodies, self._enemy_ships, self._player_ships):
             obj.draw(camera)
+        if not minimap:
+            for projectile in chain(self._orphaned_projectiles, *(ship.projectiles for ship in self.ships)):
+                projectile.draw(camera)
 
         if isinstance(self.__star, Star):
             self.__star.draw(camera)
@@ -648,3 +900,11 @@ class Universe:
         if not minimap:
             for particle in self._particles:
                 particle.draw(camera)
+        for system in self.systems:
+            system.draw(camera, minimap=minimap)
+
+    @global_profiler.profile_method
+    def draw_hud(self, camera: Camera, player: PlayerShip) -> None:
+        """Draw every system's hud for the `camera` following `player`."""
+        for system in self.systems:
+            system.draw_hud(camera, player)

@@ -138,6 +138,32 @@ class Camera(Pos):
         if self._rectangle_intersects_surface(enclosing_rect):
             pygame.draw.circle(self._surface, color, surfacespace_center, surfacespace_radius, width=width)
 
+    def draw_ring(self, color: Color, center: Pos, radius: float) -> None:
+        """Draw a hairline worldspace-circle. Much faster than `draw_circle` if it's far bigger than the screen."""
+        surfacespace_center = self._world_to_surface(center)
+        surfacespace_radius = radius * self._zoom
+        # The ring is visible iff its radius is between the distances to the screen's closest and furthest point.
+        half_size = self._surface_size / 2
+        offset = surfacespace_center - half_size
+        offset = Vec2(abs(offset.x), abs(offset.y))
+        closest = Vec2(max(0.0, offset.x - half_size.x), max(0.0, offset.y - half_size.y)).length()
+        if not closest - 1 <= surfacespace_radius <= (offset + half_size).length() + 1:
+            return
+        if surfacespace_radius < self._surface_size.length():
+            pygame.draw.circle(self._surface, color, surfacespace_center, surfacespace_radius, width=1)
+            return
+        # Approximate the visible arc by a polyline.
+        to_screen = half_size - surfacespace_center
+        middle_angle = math.degrees(math.atan2(to_screen.y, to_screen.x))
+        half_width = math.degrees(math.asin(min(1.0, half_size.length() / max(to_screen.length(), 1e-9))))
+        steps = 48
+        points = [
+            surfacespace_center
+            + Vec2(surfacespace_radius, 0).rotate(middle_angle - half_width + 2 * half_width * i / steps)
+            for i in range(steps + 1)
+        ]
+        pygame.draw.lines(self._surface, color, closed=False, points=points)
+
     def draw_polygon(self, color: Color, points: Iterable[Pos]) -> None:
         """Draw a filled worldspace-polygon."""
         surfacespace_points = list(map(self._world_to_surface, points))

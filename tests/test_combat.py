@@ -1,19 +1,11 @@
+import pygame
 import pytest
 from pygame.math import Vector2 as Vec2
 
-from src.ship import (
-    _DEFAULT_MATRIX,
-    _PLAYER_VISIBLE_MATRIX,
-    HEALTH,
-    AIState,
-    BulletEnemy,
-    EnemyConfig,
-    Matrix,
-    MissileEnemy,
-    PlayerConfig,
-    RocketEnemy,
-)
-from src.universe import PlanetConfig, Universe
+from camera import Camera
+from events import ShipDestroyed
+from ship import HEALTH, BulletEnemy, EnemyConfig, MissileEnemy, PlayerConfig, RocketEnemy
+from universe import GameMode, PlanetConfig, Universe, UniverseOptions
 
 
 @pytest.mark.parametrize("enemy_type", [BulletEnemy, RocketEnemy, MissileEnemy])
@@ -50,6 +42,10 @@ def test_bullet_paths(monkeypatch: pytest.MonkeyPatch, enemy_type: type[BulletEn
         ]
     )
 
+    for ship in universe.ships:
+        for projectile in ship.projectiles:
+            projectile.lifetime = 20
+
     # 10 seconds
     for _ in range(1000):
         universe.step(0.01)
@@ -58,20 +54,6 @@ def test_bullet_paths(monkeypatch: pytest.MonkeyPatch, enemy_type: type[BulletEn
     assert enemy_up.health == HEALTH, "The enemy on the top should be unharmed"
     assert enemy_right.health < HEALTH, "The enemy on the right should have been hit by an enemy bullet"
     assert enemy_down.health < HEALTH, "The enemy on the bottom should be harmed"
-
-
-@pytest.mark.parametrize(
-    "matrix",
-    [
-        _DEFAULT_MATRIX,
-        _PLAYER_VISIBLE_MATRIX,
-    ],
-)
-def test_transition_matrix_sums(matrix: Matrix) -> None:
-    """Verify that each row in the transition matrices sums to 1."""
-    for from_state, transitions in matrix.items():
-        total = sum(transitions.values())
-        assert total == 1.0, f"Row for {from_state} does not sum to 1: {total}"
 
 
 @pytest.mark.parametrize("enemy_type", [BulletEnemy, RocketEnemy, MissileEnemy])
@@ -93,7 +75,7 @@ def test_enemy_hostility(enemy_type: type[BulletEnemy], enemy_starting_pos: Vec2
 
 
 def test_enemy_retreat_behavior() -> None:
-    """Test that a MarkovEnemy moves away from player when in retreat mode."""
+    """Test that a BulletEnemy moves away from player when in retreat mode."""
     universe = Universe(None, 100)
     player = universe.add_player(PlayerConfig(relative_pos=Vec2(0, 0)))
     enemy: BulletEnemy = universe.add_enemy(EnemyConfig(relative_pos=Vec2(250, 0), target_ship=player), BulletEnemy)
@@ -102,7 +84,7 @@ def test_enemy_retreat_behavior() -> None:
     for _ in range(10):
         distance_squared_0 = player.distance_squared_to(enemy)
         for _ in range(100):
-            enemy.ai.current_state = AIState.RETREAT
+            enemy.health = 20.0  # Keep its health low, so it wants to retreat
             universe.step(0.01)
 
         distance_squared_1 = player.distance_squared_to(enemy)
@@ -112,7 +94,7 @@ def test_enemy_retreat_behavior() -> None:
 @pytest.mark.parametrize("enemy_vel", [Vec2(0, 0), Vec2(-20, 30), Vec2(40, -10)])
 @pytest.mark.parametrize("player_vel", [Vec2(0, 0), Vec2(0, 50), Vec2(-30, 20)])
 def test_aim_behaviour(player_vel: Vec2, enemy_vel: Vec2) -> None:
-    """Test that a MarkovEnemy will hit a moving player with various relative velocities."""
+    """Test that a BulletEnemy will hit a moving player with various relative velocities."""
     universe = Universe(None, 100)
     player = universe.add_player(PlayerConfig(relative_pos=Vec2(0, 0)))
     enemy: BulletEnemy = universe.add_enemy(EnemyConfig(relative_pos=Vec2(250, 0), target_ship=player), BulletEnemy)
@@ -121,18 +103,16 @@ def test_aim_behaviour(player_vel: Vec2, enemy_vel: Vec2) -> None:
     enemy._add_vel(enemy_vel)
 
     for _ in range(200):
-        enemy.ai.current_state = AIState.AIM
         universe.step(0.01)
     assert player.health != HEALTH, "Enemy should have hit the player"
 
 
-def test_markov_low_health_search() -> None:
-    """Test whether a low health MarkovEnemy eventually finds a distant player."""
+def test_low_health_search() -> None:
+    """Test whether a low health BulletEnemy eventually finds a distant player."""
     universe = Universe(None, 100)
     player = universe.add_player(PlayerConfig(relative_pos=Vec2(0, 0)))
     enemy: BulletEnemy = universe.add_enemy(EnemyConfig(relative_pos=Vec2(250, 0), target_ship=player), BulletEnemy)
-    enemy.health -= 20.0
-    enemy.ai.current_state = AIState.RETREAT
+    enemy.health -= 60.0
 
     for _ in range(500 * 100):
         universe.step(0.01)
@@ -152,13 +132,8 @@ def test_search_behaviour() -> None:
 
     distance_0 = player.distance_to(enemy)
 
-    enemy.ai.action_timer = 60000
-    enemy.ai.current_state = AIState.RAM
     for _ in range(1000):
         universe.step(0.01)
-        if enemy.ai.current_state != AIState.RAM:
-            pytest.fail("Enemy should be in RAM mode")
-            break
 
     distance_1 = player.distance_to(enemy)
     assert (
@@ -183,3 +158,48 @@ def test_enemy_healing() -> None:
     assert (
         enemy.health > health_threshold
     ), f"Enemy health is {enemy.health}, but should have increased to at least {health_threshold}."
+
+
+def test_fast_bullets_dont_skip_ships(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bullets fly further than a ship's diameter every step, but should still never pass through."""
+    monkeypatch.setattr(BulletEnemy, "step", lambda _self, _dt: None)
+    for offset in range(25):
+        universe = Universe(None, 100)
+        player = universe.add_player(PlayerConfig(relative_pos=Vec2(0, 0)))
+        enemy = universe.add_enemy(EnemyConfig(relative_pos=Vec2(1000 + offset, 0), target_ship=player), BulletEnemy)
+        player.launch(player.new_bullet(Vec2(50, 0), Vec2(2500, 0)))
+        for _ in range(100):
+            universe.step(0.01)
+        assert enemy.health < HEALTH, f"The bullet passed through the enemy at offset {offset}"
+
+
+def test_kill_is_credited_and_projectiles_survive() -> None:
+    universe = Universe(None, 100)
+    player = universe.add_player(PlayerConfig(relative_pos=Vec2(0, 0)))
+    enemy = universe.add_enemy(EnemyConfig(relative_pos=Vec2(3000, 0), target_ship=player), BulletEnemy)
+    enemy.launch(enemy.new_bullet(Vec2(0, 50), Vec2(0, 10)))
+    events: list[ShipDestroyed] = []
+    universe.events.subscribe(ShipDestroyed, events.append)
+    enemy.suffer_damage(1000, player)
+    universe.step(0.01)
+    assert [(e.ship, e.killer) for e in events] == [(enemy, player)]
+    assert universe.ai_ships == []
+    assert len(universe._orphaned_projectiles) >= 1
+
+
+@pytest.mark.parametrize("mode", list(GameMode))
+def test_every_mode_runs(mode: GameMode) -> None:
+    """Smoke-test every game-mode, including drawing."""
+    pygame.font.init()
+    universe, players = Universe.from_options(UniverseOptions(mode=mode, small=True, invincible=True, sound=False))
+    camera = Camera(pygame.Surface((400, 300)), players[0], 0.5)
+    for i in range(1500):
+        universe.step(0.01)
+        if i % 50 == 0:
+            camera.start_drawing_new_frame()
+            camera.nearest_object = universe.find_nearest_object_to(players[0])
+            camera.step()
+            universe.draw(camera)
+            universe.draw(camera, minimap=True)
+            universe.draw_text(camera, players[0], 60)
+            universe.draw_hud(camera, players[0])

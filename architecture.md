@@ -7,6 +7,19 @@ should relativity be violated.
 
 
 
+## Extending the game
+
+Don't grow `universe.py`. Instead, write a `System` (systems.py) and add it in `Universe.from_options`.
+
+- A `System` has `step(dt)`, `draw_background`, `draw` (both worldspace) and `draw_hud` (surfacespace).
+- `universe.events` (events.py) is an `EventBus`. Subscribe to `ShipDestroyed`, `ProjectileHit`, `Explosion`, `Message`, …
+- Ships, projectiles and bodies have `on_step(universe, dt)`, and `on_destroyed`/`on_hit`/`on_expired` hooks.
+- `Body` (physics.py) is anything destructible that isn't a ship. Add it with `universe.add_body`.
+- `Faction` (ship.py) decides who shoots at whom. AI-ships retarget to the closest hostile ship every second.
+- `universe.explode(source, radius, damage, owner)` makes explosions. Release projectiles using `ship.launch(...)`.
+- `universe.stats` is written by the director (director.py) and read by the hud (hud.py).
+- The main loop always steps the universe in steps of 0.01s, so logic doesn't depend on the frame rate.
+
 The files are:
 - camera: does camera stuff
     - contains Camera class, does camera stuff

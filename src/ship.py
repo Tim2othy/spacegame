@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from typing import TYPE_CHECKING
 
 import pygame
@@ -27,7 +28,10 @@ from physics import (
 from projectiles import Bullet, Flare, Missile, Rocket
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from camera import Camera
+    from universe import Universe
 
 GRAY = Color("gray")
 THRUST_COLOR = Color("orange")
@@ -62,8 +66,38 @@ REFUEL = FUEL_USAGE / 5
 
 ENEMY_FIRE_RANGE_SQUARED = 4000.0**2
 ENEMY_ACTION_TIMER = 6
+RETARGET_INTERVAL = 1.0
+BOOST_SPEED = 600.0
+BOOST_COOLDOWN = 5.0
+BOOST_FUEL = 2.0
 APPROACH_LOWER = 50
 APPROACH_UPPER = 90
+
+
+class Faction(Enum):
+    """Who a ship fights for."""
+
+    PLAYER = auto()
+    NAVY = auto()
+    """Allied to the player."""
+    RAIDER = auto()
+    """The original bad guys."""
+    PIRATE = auto()
+    """Fights everyone."""
+
+
+_ALLIED = {Faction.PLAYER, Faction.NAVY}
+
+
+def are_hostile(a: Faction, b: Faction) -> bool:
+    """Return whether ships of these factions want to shoot at each other.
+
+    >>> are_hostile(Faction.PLAYER, Faction.NAVY)
+    False
+    >>> are_hostile(Faction.PIRATE, Faction.RAIDER)
+    True
+    """
+    return a != b and not (a in _ALLIED and b in _ALLIED)
 
 
 def generate_complementary_color(base_color: Color) -> Color:
@@ -107,6 +141,17 @@ class Ship(Mover):
     """A basic spaceship."""
 
     # Class configuration
+    NAME = "Ship"
+    FACTION = Faction.RAIDER
+    MAX_HEALTH: float = HEALTH
+    MAX_SHIELD: float = 0.0
+    """Shields absorb damage before health does, and recharge."""
+    SHIELD_RECHARGE_DELAY = 4.0
+    SHIELD_RECHARGE_RATE = 10.0
+    SCORE_VALUE = 100
+    IS_BOSS = False
+    SIZE: float | None = None
+    """Overrides the config's size. Remember that THRUST has to grow with SIZE**3, see `thrust_for`."""
     _SHIP_COLOR = BULLET_ENEMY_COLOR
     _SHIP_GUN_COOLDOWN = BULLET_RATE_OF_FIRE
     _SHIP_PROJECTILE_SPEED = BULLET_RELEASE_SPEED
@@ -115,13 +160,24 @@ class Ship(Mover):
 
     def __init__(self, relative_to: PosVel, config: ShipConfig) -> None:
         """Create a new spaceship."""
-        super().__init__(relative_to, config.relative_pos, config.relative_vel, config.size, self._SHIP_COLOR)
+        super().__init__(relative_to, config.relative_pos, config.relative_vel, self.SIZE or config.size, self._SHIP_COLOR)
 
         self.projectile_color: Color = generate_complementary_color(self._SHIP_COLOR)
 
         self.projectiles: list[Bullet] = []
-        self.health: float = HEALTH
-        self.max_repair_health: float = HEALTH
+        self.health: float = self.MAX_HEALTH
+        self.max_repair_health: float = self.MAX_HEALTH
+        self.shield: float = self.MAX_SHIELD
+        self.shield_delay_timer: float = 0
+
+        self.faction: Faction = self.FACTION
+        self.last_attacker: Ship | None = None
+        self.targetable: bool = True
+        """Whether AIs can notice this ship. Cloaked ships aren't targetable."""
+        self.status_effects: dict[str, float] = {}
+        """Remaining seconds of temporary effects, by name. Whoever adds one implements its effect."""
+        self.shots_fired: list[Bullet] = []
+        """Projectiles fired since the universe last looked (and emitted events for them)."""
 
         self.damage_indicator_timer: float = 0
         self.gun_cooldown_timer: float = 0
@@ -132,6 +188,32 @@ class Ship(Mover):
         self.releasing_flares: bool = False
         self.shooting: bool = False
         self.boost: bool = False
+
+    @staticmethod
+    def thrust_for(size: float, acceleration: float) -> float:
+        """Return the THRUST a ship of `size` needs to reach `acceleration`. The standard ship has about 250."""
+        return size**3 * math.pi * 4 / 3 * acceleration
+
+    @staticmethod
+    def rotation_thrust_for(size: float, acceleration: float) -> float:
+        """Return the ROTATION_THRUST a ship of `size` needs for `acceleration` in °/s². The standard has about 630."""
+        return 0.5 * size**5 * math.pi * 4 / 3 * acceleration
+
+    def is_hostile_to(self, other: Ship) -> bool:
+        """Return whether `self` and `other` want to shoot at each other."""
+        return are_hostile(self.faction, other.faction)
+
+    def launch(self, projectile: Bullet) -> None:
+        """Release a projectile that belongs to `self`. Always use this, instead of modifying `projectiles`."""
+        projectile.owner = self
+        self.projectiles.append(projectile)
+        self.shots_fired.append(projectile)
+
+    def on_step(self, universe: Universe, dt: float) -> None:
+        """Run logic that needs the universe, like spawning other ships. Called once per step."""
+
+    def on_destroyed(self, universe: Universe) -> None:
+        """React to having been destroyed. `self` has already been removed from `universe`."""
 
     def new_bullet(self, pos: Vec2, vel: Vec2) -> Bullet:
         """Create a new bullet at `pos` with velocity `vel`, relative to self."""
@@ -182,7 +264,7 @@ class Ship(Mover):
                 # Combine all velocity components
                 bullet_vel = bullet_base_vel + tangential_vel
 
-                self.projectiles.append(self.new_bullet(bullet_pos, bullet_vel))
+                self.launch(self.new_bullet(bullet_pos, bullet_vel))
                 self.gun_cooldown_timer += self._SHIP_GUN_COOLDOWN
 
     def handle_flares(self, dt: float) -> None:
@@ -212,7 +294,7 @@ class Ship(Mover):
 
                 # Combine velocities for realistic momentum transfer
                 flare_vel = base_vel + tangential_vel
-                self.projectiles.append(self.new_flare(flare_exit_point, flare_vel))
+                self.launch(self.new_flare(flare_exit_point, flare_vel))
             self.flare_cooldown_timer = FLARE_RATE_OF_FIRE
 
     def handle_boost(self, dt: float) -> None:
@@ -220,17 +302,24 @@ class Ship(Mover):
         if self.boost_cooldown_timer > 0:
             self.boost_cooldown_timer -= dt
             return
-        if self.boost:
-            force = self.forward * self.THRUST * 100
+        if self.boost and self.fuel > BOOST_FUEL:
             self.thrust_state = ThrustState.FORWARD
-            self.apply_force(force, dt)
-            self.boost_cooldown_timer = 5.0
+            self._add_vel(self.forward * BOOST_SPEED)
+            self.fuel -= BOOST_FUEL
+            self.boost_cooldown_timer = BOOST_COOLDOWN
 
-    def suffer_damage(self, damage: float) -> None:
+    def suffer_damage(self, damage: float, attacker: Ship | None = None) -> None:
         """Deal damage to the ship and activate its damage-indicator.
 
         Does nothing if damage is <= 0.
         """
+        if damage > 0:
+            self.last_attacker = attacker or self.last_attacker
+            self.shield_delay_timer = self.SHIELD_RECHARGE_DELAY
+            absorbed = min(self.shield, damage)
+            self.shield -= absorbed
+            damage -= absorbed
+
         if damage > 0:
             self.health -= damage
             self.damage_indicator_timer = DAMAGE_INDICATOR_TIME
@@ -261,6 +350,10 @@ class Ship(Mover):
     def step(self, dt: float) -> None:
         """Step physics, control, and `self`'s bullets."""
         self.damage_indicator_timer = max(0, self.damage_indicator_timer - dt)
+        self.shield_delay_timer = max(0, self.shield_delay_timer - dt)
+        if self.shield < self.MAX_SHIELD and self.shield_delay_timer == 0:
+            self.shield = min(self.MAX_SHIELD, self.shield + self.SHIELD_RECHARGE_RATE * dt)
+        self.status_effects = {name: time - dt for name, time in self.status_effects.items() if time > dt}
 
         super().step(dt)
 
@@ -359,9 +452,6 @@ class Ship(Mover):
         # Draw the circular body ("hitbox") with the base color
         super().draw(camera, color=base_color)
 
-        for projectile in self.projectiles:
-            projectile.draw(camera)
-
 
 type PygameKey = int
 
@@ -372,6 +462,8 @@ class ShipActions:
     shooting: bool = False
     releasing_flares: bool = False
     boost: bool = False
+    cycle_weapon: bool = False
+    special: bool = False
 
 class ShipInput:
     def get_ship_actions(self, ship: Ship, keys: PygameKey) -> ShipActions:
@@ -388,6 +480,9 @@ class ShipInputTank(ShipInput):
         thruster_backward (pygame_key): Backward thruster's key
         shoot (pygame_key): Pew pew key
         release_flares (pygame_key): Flare-release key
+        boost (pygame_key): Boost key
+        cycle_weapon (pygame_key): Key for switching to the next weapon
+        special (pygame_key): Key for using the special ability
 
     """
 
@@ -398,6 +493,8 @@ class ShipInputTank(ShipInput):
     shoot: PygameKey
     release_flares: PygameKey
     boost: PygameKey
+    cycle_weapon: PygameKey
+    special: PygameKey
 
     _rotation_state: RotationState = RotationState.NONE
     _turn_L: float = 0.0
@@ -448,22 +545,24 @@ class ShipInputTank(ShipInput):
             shooting = keys[self.shoot],
             releasing_flares = keys[self.release_flares],
             boost = keys[self.boost],
+            cycle_weapon = keys[self.cycle_weapon],
+            special = keys[self.special],
         )
 
     @classmethod
     def arrows(cls) -> ShipInput:
         """Create a new ShipInput, Arrow-Key-movement and return-shooting."""
-        return cls(pygame.K_RIGHT, pygame.K_LEFT, pygame.K_UP, pygame.K_DOWN, pygame.K_RETURN, pygame.K_m, pygame.K_b)
+        return cls(pygame.K_RIGHT, pygame.K_LEFT, pygame.K_UP, pygame.K_DOWN, pygame.K_RETURN, pygame.K_m, pygame.K_b, pygame.K_n, pygame.K_v)
 
     @classmethod
     def dvorak(cls) -> ShipInput:
         """Create a new ShipInput, Arrow-Key-movement and return-shooting."""
-        return cls(pygame.K_n, pygame.K_d, pygame.K_c, pygame.K_r, pygame.K_o, pygame.K_e, pygame.K_i)
+        return cls(pygame.K_n, pygame.K_d, pygame.K_c, pygame.K_r, pygame.K_o, pygame.K_e, pygame.K_i, pygame.K_t, pygame.K_h)
 
     @classmethod
     def wasd(cls) -> ShipInput:
         """Create a new ShipInput, WASD-movement and space-shooting."""
-        return cls(pygame.K_d, pygame.K_a, pygame.K_w, pygame.K_s, pygame.K_SPACE, pygame.K_e, pygame.K_g)
+        return cls(pygame.K_d, pygame.K_a, pygame.K_w, pygame.K_s, pygame.K_SPACE, pygame.K_e, pygame.K_g, pygame.K_q, pygame.K_f)
 
 @dataclass
 class ShipInputAbsolute(ShipInput):
@@ -474,8 +573,10 @@ class ShipInputAbsolute(ShipInput):
     shoot: PygameKey
     release_flares: PygameKey
     boost: PygameKey
+    cycle_weapon: PygameKey
+    special: PygameKey
 
-    _desired_direction = Vec2(0.0, 0.0)
+    _desired_direction: Vec2 = field(default_factory=lambda: Vec2(0.0, 0.0))
 
     def get_ship_actions(self, ship: Ship, keys: PygameKey) -> ShipActions:
         if any([keys[self.north], keys[self.south], keys[self.west], keys[self.east]]):
@@ -506,22 +607,24 @@ class ShipInputAbsolute(ShipInput):
             shooting = keys[self.shoot],
             releasing_flares = keys[self.release_flares],
             boost = keys[self.boost],
+            cycle_weapon = keys[self.cycle_weapon],
+            special = keys[self.special],
         )
 
     @classmethod
     def arrows(cls) -> ShipInput:
         """Create a new ShipInput, Arrow-Key-movement and return-shooting."""
-        return cls(pygame.K_UP, pygame.K_LEFT, pygame.K_DOWN, pygame.K_RIGHT, pygame.K_RETURN, pygame.K_m, pygame.K_b)
+        return cls(pygame.K_UP, pygame.K_LEFT, pygame.K_DOWN, pygame.K_RIGHT, pygame.K_RETURN, pygame.K_m, pygame.K_b, pygame.K_n, pygame.K_v)
 
     @classmethod
     def dvorak(cls) -> ShipInput:
         """Create a new ShipInput, Arrow-Key-movement and return-shooting."""
-        return cls(pygame.K_c, pygame.K_d, pygame.K_r, pygame.K_n, pygame.K_o, pygame.K_e, pygame.K_i)
+        return cls(pygame.K_c, pygame.K_d, pygame.K_r, pygame.K_n, pygame.K_o, pygame.K_e, pygame.K_i, pygame.K_t, pygame.K_h)
 
     @classmethod
     def wasd(cls) -> ShipInput:
         """Create a new ShipInput, WASD-movement and space-shooting."""
-        return cls(pygame.K_w, pygame.K_a, pygame.K_s, pygame.K_d, pygame.K_SPACE, pygame.K_e, pygame.K_g)
+        return cls(pygame.K_w, pygame.K_a, pygame.K_s, pygame.K_d, pygame.K_SPACE, pygame.K_e, pygame.K_g, pygame.K_q, pygame.K_f)
 
 
 @dataclass(kw_only=True)
@@ -538,10 +641,24 @@ class PlayerConfig(ShipConfig):
     ship_input: ShipInput= field(default_factory = lambda: ShipInputTank.arrows())
 
 
+class Arsenal:
+    """A replacement for a player's default gun. See weapons.py."""
+
+    def handle_shooting(self, player: PlayerShip, dt: float) -> None:
+        """Do whatever `player` wants to, by looking at `shooting`, `cycle_weapon` and `special`."""
+        raise NotImplementedError
+
+    def label(self) -> str:
+        """Return a short description of the current weapon, for the hud."""
+        raise NotImplementedError
+
+
 class PlayerShip(Ship):
     """A player-controlled spaceship."""
 
     # Class configuration
+    NAME = "Player"
+    FACTION = Faction.PLAYER
     _SHIP_COLOR = PLAYER_COLOR
 
     def __init__(self, relative_to: PosVel, config: PlayerConfig) -> None:
@@ -550,6 +667,10 @@ class PlayerShip(Ship):
         self.ship_input = config.ship_input
 
         self.closest_enemy: BulletEnemy | None = None
+        self.arsenal: Arsenal | None = None
+        """If set, replaces the default gun."""
+        self.cycle_weapon: bool = False
+        self.special: bool = False
 
     def handle_input(self, keys: pygame.key.ScancodeWrapper) -> None:
         """Handle input for `self` using ScancodeWrapper `keys`.
@@ -563,10 +684,19 @@ class PlayerShip(Ship):
         self.shooting = ship_actions.shooting
         self.releasing_flares = ship_actions.releasing_flares
         self.boost = ship_actions.boost
+        self.cycle_weapon = ship_actions.cycle_weapon
+        self.special = ship_actions.special
 
     def step(self, dt: float) -> None:
         """Handle player rotation and call super step."""
         super().step(dt)
+
+    def handle_shooting(self, dt: float) -> None:
+        """Handle shooting with the current weapon."""
+        if self.arsenal is None:
+            super().handle_shooting(dt)
+        else:
+            self.arsenal.handle_shooting(self, dt)
 
     def update_closest_enemy(self, enemy_ships: list[BulletEnemy]) -> None:
         """Find and store the closest enemy from the provided list."""
@@ -574,6 +704,8 @@ class PlayerShip(Ship):
         self.closest_enemy_distance = float("inf")
 
         for enemy in enemy_ships:
+            if not (enemy.targetable and self.is_hostile_to(enemy)):
+                continue
             dist = self.distance_squared_to(enemy)
             if dist < self.closest_enemy_distance:
                 self.closest_enemy = enemy
@@ -605,14 +737,27 @@ class EnemyConfig(ShipConfig):
 
 
 class BulletEnemy(Ship):
-    """An enemy ship, targeting a specific other ship."""
+    """An AI-ship shooting bullets. Retargets to the closest hostile ship."""
+
+    NAME = "Gunner"
 
     def __init__(self, relative_to: PosVel, config: EnemyConfig) -> None:
         """Create a new enemy ship."""
         super().__init__(relative_to, config)
         self.target: Ship = config.target_ship
         self.closest_object: Disk | None = None
-        self.ai = EnemyAI(self)
+        self.ai: EnemyAI = self.new_ai()
+        self.retarget_timer: float = random.uniform(0, RETARGET_INTERVAL)
+
+    def new_ai(self) -> EnemyAI:
+        """Create the AI for `self`. Override this for different behavior."""
+        return EnemyAI(self)
+
+    def retarget(self, ships: Iterable[Ship]) -> None:
+        """Choose who to attack out of `ships`. Keeps the old target if there's nobody to attack."""
+        hostiles = [ship for ship in ships if ship.targetable and ship.health > 0 and self.is_hostile_to(ship)]
+        if hostiles:
+            self.target = min(hostiles, key=self.distance_squared_to)
 
     def step(self, dt: float) -> None:
         """Apply physics and "AI" to `self`."""
@@ -639,6 +784,8 @@ class RocketEnemy(BulletEnemy):
     """An enemy ship shooting rockets, targeting a specific other ship."""
 
     # Class configuration
+    NAME = "Rocketeer"
+    SCORE_VALUE = 150
     _SHIP_COLOR = ROCKET_ENEMY_COLOR
     _SHIP_GUN_COOLDOWN = ROCKET_RATE_OF_FIRE
     _SHIP_PROJECTILE_SPEED = ROCKET_RELEASE_SPEED
@@ -652,6 +799,8 @@ class MissileEnemy(BulletEnemy):
     """An enemy ship shooting powerful, smart, homing missiles, targeting a specific other ship."""
 
     # Class configuration
+    NAME = "Missileer"
+    SCORE_VALUE = 200
     _SHIP_COLOR = MISSILE_ENEMY_COLOR
     _SHIP_GUN_COOLDOWN = MISSILE_RATE_OF_FIRE
     _SHIP_PROJECTILE_SPEED = ROCKET_RELEASE_SPEED
@@ -678,12 +827,13 @@ class EnemyAI(BasicAI):
 
         if self.action_timer <= 0:
             self.can_see_target: bool = self.ship.distance_squared_to(self.ship.target) < ENEMY_FIRE_RANGE_SQUARED
-            self.low_health = self.ship.health < 55 + 0.6 * (self.ship.max_repair_health - 100)
+            max_health = self.ship.MAX_HEALTH
+            self.low_health = self.ship.health < 0.55 * max_health + 0.6 * (self.ship.max_repair_health - max_health)
             self.action_timer = ENEMY_ACTION_TIMER
 
         self.delta_target = self.ship.target.pos_relative_to(self.ship)
         self.delta_target_vel = self.ship.target.vel_relative_to(self.ship)
-        self.ship.shooting = self.can_see_target
+        self.ship.shooting = self.can_see_target and self.ship.target.health > 0 and self.ship.target.targetable
 
         self._match()
         self.ship.rotation_state = self.ship.calculate_rotation(self.desired_direction)
@@ -711,7 +861,7 @@ class EnemyAI(BasicAI):
         self.ship.thrust_state = self._keep_distance()
 
         # Quadratic equation coefficients:
-        a = self.delta_target_vel.length_squared() - BULLET_RELEASE_SPEED**2
+        a = self.delta_target_vel.length_squared() - self.ship._SHIP_PROJECTILE_SPEED**2  # noqa: SLF001
         b = 2 * self.delta_target.dot(self.delta_target_vel)
         c = self.delta_target.length_squared()
 
@@ -733,7 +883,7 @@ class EnemyAI(BasicAI):
 
     def _execute_retreat(self) -> None:
         """Return desired angle and thrust state for retreat behavior."""
-        self.ship.thrust_state = ThrustState.BACKWARD
+        self.ship.thrust_state = self._thrust_towards(-self.delta_target)
         self.desired_direction = self.delta_target
 
     def _execute_heal(self) -> None:
@@ -748,13 +898,18 @@ class EnemyAI(BasicAI):
             ThrustState.FORWARD if self.delta_target_vel.length() < APPROACH_SPEED else ThrustState.NONE
         )
 
+    def _thrust_towards(self, direction: Vec2) -> ThrustState:
+        """Return whichever thrust accelerates the ship towards `direction`, given where it's facing right now."""
+        is_facing = self.ship.get_faced_direction().dot(direction) > 0
+        return ThrustState.FORWARD if is_facing else ThrustState.BACKWARD
+
     def _keep_distance(self) -> ThrustState:
         approach_speed = (-self.delta_target_vel).dot(self.delta_target.normalize())
-        return (
-            ThrustState.FORWARD
-            if approach_speed < APPROACH_LOWER
-            else (ThrustState.BACKWARD if approach_speed > APPROACH_UPPER else ThrustState.NONE)
-        )
+        if approach_speed < APPROACH_LOWER:
+            return self._thrust_towards(self.delta_target)
+        if approach_speed > APPROACH_UPPER:
+            return self._thrust_towards(-self.delta_target)
+        return ThrustState.NONE
 
     def _avoid(self) -> None:
         obj = self.ship.closest_object
