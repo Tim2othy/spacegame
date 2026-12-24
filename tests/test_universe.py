@@ -207,7 +207,7 @@ def test_orbit_stability() -> None:
     planets = universe.add_planets(10)
 
     # Run simulation for 40 seconds
-    for step in range(40000):
+    for step in range(4000):
         universe.step(0.01)
 
         star = getattr(universe, "_Universe__star", None) if hasattr(universe, "_Universe__star") else None
