@@ -188,6 +188,8 @@ class Ship(Mover):
         self.releasing_flares: bool = False
         self.shooting: bool = False
         self.boost: bool = False
+        self.just_boosted: bool = False
+        """Whether the ship boosted since the universe last looked (and emitted an event for it)."""
 
     @staticmethod
     def thrust_for(size: float, acceleration: float) -> float:
@@ -307,6 +309,7 @@ class Ship(Mover):
             self._add_vel(self.forward * BOOST_SPEED)
             self.fuel -= BOOST_FUEL
             self.boost_cooldown_timer = BOOST_COOLDOWN
+            self.just_boosted = True
 
     def suffer_damage(self, damage: float, attacker: Ship | None = None) -> None:
         """Deal damage to the ship and activate its damage-indicator.

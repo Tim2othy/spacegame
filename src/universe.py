@@ -17,6 +17,7 @@ from director import create_director
 from effects import EffectSystem
 from events import (
     BodyDestroyed,
+    Boosted,
     EventBus,
     Explosion,
     GameStats,
@@ -588,6 +589,9 @@ class Universe:
             for projectile in ship.shots_fired:
                 self.events.emit(ShotFired(ship, projectile))
             ship.shots_fired.clear()
+            if ship.just_boosted:
+                ship.just_boosted = False
+                self.events.emit(Boosted(ship))
         for projectile in list(self._orphaned_projectiles):
             projectile.on_step(self, dt)
         for body in list(self.bodies):
