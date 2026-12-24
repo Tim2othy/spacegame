@@ -61,7 +61,9 @@ class FakeChannel:
 type Played = list[tuple[str, float, float]]
 
 
-def new_game(monkeypatch: pytest.MonkeyPatch) -> tuple[Universe, PlayerShip, SoundSystem, Played]:
+def new_game(
+    monkeypatch: pytest.MonkeyPatch, *, finish_synthesis: bool = True
+) -> tuple[Universe, PlayerShip, SoundSystem, Played]:
     """Create a universe with sound, and a list that `(name, gain, pan)` of every requested sound gets added to."""
     universe = Universe(None, 100)
     player = universe.add_player(PlayerConfig(relative_pos=Vec2(0, 0)))
@@ -69,6 +71,9 @@ def new_game(monkeypatch: pytest.MonkeyPatch) -> tuple[Universe, PlayerShip, Sou
     universe.add_system(system)
     engine = system._engine
     assert engine is not None
+    if finish_synthesis:
+        while len(engine.sounds) < len(SPECS):
+            engine.work(1)
     played: Played = []
     play = engine.play
 
@@ -87,16 +92,7 @@ def names(played: Played) -> set[str]:
 
 @pytest.mark.parametrize("name", SPECS)
 def test_samples_are_clean(name: str) -> None:
-    recipe = SPECS[name].recipe()
-    if not isinstance(recipe, list):
-        steps = recipe
-        while True:
-            try:
-                next(steps)
-            except StopIteration as stop:
-                recipe = stop.value
-                break
-    samples = sounds._finish(recipe)
+    samples = sounds._run(sounds._finish(SPECS[name].recipe()))
     assert 0.03 < len(samples) / sounds.RATE < 3.5
     assert max(map(abs, samples)) == pytest.approx(1)
     assert abs(sum(samples) / len(samples)) < 0.01, "There's a DC offset"
@@ -132,7 +128,7 @@ def test_uses_existing_mixer(clock: Clock, monkeypatch: pytest.MonkeyPatch, mixe
     pygame.mixer.quit()
     pygame.mixer.init(*mixer_format)
     try:
-        universe, player, _, played = new_game(monkeypatch)
+        universe, player, _, played = new_game(monkeypatch, finish_synthesis=False)
         player.launch(player.new_bullet(Vec2(50, 0), Vec2(2500, 0)))
         for _ in range(20):
             universe.step(0.01)
@@ -382,3 +378,47 @@ def test_startup_and_restart_are_fast(clock: Clock) -> None:  # noqa: ARG001
     system = SoundSystem(Universe(None, 100))
     assert system._engine is engine
     assert all(engine.sounds[name] is sound for name, sound in cached.items())
+
+
+def test_synthesis_is_split_into_small_parts(clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
+    """Creating a sound that's needed right now used to block the game for 50ms."""
+    monkeypatch.setattr(sounds, "_engine", None)
+    engine = sounds._get_engine()
+    assert engine is not None
+    assert not engine.is_ready("explosion_large")
+    monkeypatch.setattr(sounds, "CHUNK", 1024)
+    parts = sum(1 for _ in engine._urgent_jobs["explosion_large"])
+    seconds = sum(1.5 / pitch for pitch in (1, *SPECS["explosion_large"].pitches))
+    # At the very least, nothing goes through all samples at once
+    assert parts > 2 * seconds * sounds.RATE / 1024
+    assert engine.is_ready("explosion_large")
+
+
+def test_late_sounds(clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sounds that don't exist yet are created before all others, and played as soon as possible."""
+    monkeypatch.setattr(sounds, "_engine", None)
+    monkeypatch.setattr(sounds, "STARTUP_SECONDS", 0.0)
+    universe, player, system, played = new_game(monkeypatch, finish_synthesis=False)
+    engine = system._engine
+    assert engine is not None
+    universe.events.emit(Boosted(player))
+    universe.stats.outcome = "victory"
+    universe.events.emit(Message("Victory!", big=True))
+    system.step(0.01)
+    assert names(played) == set()
+    while engine._urgent_jobs:
+        engine.work(1)
+    clock.now += 0.1
+    system.step(0.01)
+    assert names(played) == {"boost", "victory"}
+    # Better never than late
+    played.clear()
+    sounds.play_in(universe, "singularity")
+    system.step(0.01)
+    clock.now += 1
+    system.step(0.01)
+    while engine._urgent_jobs:
+        engine.work(1)
+    system.step(0.01)
+    assert names(played) == set()
+    assert system._pending == {}
