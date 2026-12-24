@@ -410,6 +410,9 @@ class Universe:
     def apply_bounce(self) -> None:
         """Run all bounce-interactions within `self`."""
         ships: Sequence[Ship] = [*self._player_ships, *self._enemy_ships]
+        # Destroyed players still exist, but they're invisible, so nobody should bump into them. They only bounce off of
+        # planets and the star, as the camera is still following them.
+        wrecks = {id(ship) for ship in ships if ship.health <= 0}
 
         # Bounce ships. They're sorted by their left edge, so once one ship starts to the right of where another ends,
         # all the ones after it do, too.
@@ -426,6 +429,8 @@ class Universe:
                 # Bouncing shifts ships a bit, hence the leeway
                 if other_left_edge > left_edge + 2 * ship.radius + BOUNCE_LEEWAY:
                     break
+                if wrecks and (id(ship) in wrecks or id(other_ship) in wrecks):
+                    continue
                 damage = ship.bounce_disks(other_ship)
                 if damage is not None:
                     ship.suffer_crash(damage)
@@ -449,7 +454,7 @@ class Universe:
                     self.create_particles_on_disk(self.__star, ship, 25, ship.color, 100)
                     self.events.emit(ShipBounced(ship, self.__star, damage))
 
-            for body in body_grid.near(ship):
+            for body in body_grid.near(ship) if id(ship) not in wrecks else ():
                 damage = ship.bounce_disks(body)
                 if damage is not None:
                     self.create_particles_on_disk(body, ship, 10, ship.color, 100)

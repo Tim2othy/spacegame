@@ -415,8 +415,13 @@ class BasicAI:
         self.action_timer: float = 0.0
         self.delta_target: Vec2 = Vec2(1, 1)
         self.delta_target_vel: Vec2 = Vec2(1, 1)
+        self.desired_direction: Vec2 | None = None
+
+    def _target_direction(self) -> Vec2:
+        """Return the normalized direction to the target. If we're exactly on top of it, any direction will do."""
+        return self.delta_target.normalize() if self.delta_target.length_squared() > 0 else Vec2(1, 0)
 
     def _execute_ram(self) -> None:
         """Return desired direction and thrust state for ram behavior."""
-        desired_relative_vel = self.delta_target.normalize() * APPROACH_SPEED
+        desired_relative_vel = self._target_direction() * APPROACH_SPEED
         self.desired_direction = desired_relative_vel + self.delta_target_vel

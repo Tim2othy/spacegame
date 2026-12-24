@@ -737,8 +737,9 @@ class _Engine:
         """Spend about `seconds` on synthesis, or a bit more if it's urgent. Does nothing if there's nothing to do."""
         if self._urgent_jobs:
             seconds = max(seconds, URGENT_SYNTHESIS_SECONDS)
-        # Some parts of the work take longer than `seconds`. If so, take a break afterwards.
-        self._work_budget = min(seconds, self._work_budget + seconds)
+        # Some parts of the work take longer than `seconds`. If so, take a break afterwards. But not for too long, maybe
+        # it only took so long because the operating system was busy with something else.
+        self._work_budget = min(seconds, max(self._work_budget, -10 * seconds) + seconds)
         while self._work_budget > 0:
             start = time.perf_counter()
             urgent = next(iter(self._urgent_jobs), None)
@@ -992,7 +993,8 @@ class _Music:
         hat = [x - y for x, y in zip(_white_noise(1500), dull, strict=False)]
         hat = [x * math.exp(-i / 260) for i, x in enumerate(hat)]
         yield
-        snare = yield from _mix((0, 1, _noise_sweep(0.22, 3500, 1200, 12, 20)), (0, 0.35, _sweep(0.2, 240, 170, 20, 20)))
+        noise = _noise_sweep(0.22, 3500, 1200, 12, 20)
+        snare = yield from _mix((0, 1, noise), (0, 0.35, _sweep(0.2, 240, 170, 20, 20)))
         yield
         parts = {
             "kick": (kick, 1.0),
@@ -1328,11 +1330,11 @@ class SoundSystem(System):
         for name in announcements[:-1]:
             del pending[name]
         for name, request in list(pending.items()):
-            if not engine.is_ready(name):
+            if now > request.deadline:
                 del pending[name]
+            elif not engine.is_ready(name):
                 request.deadline = min(request.deadline, now + (1.0 if name in ANNOUNCEMENTS else MAX_DELAY))
-                if now < request.deadline:
-                    self._pending[name] = request  # Try again in the next step
+                self._pending[name] = pending.pop(name)  # Try again in the next step
         for name, request in sorted(pending.items(), key=lambda item: -(item[1].priority or SPECS[item[0]].priority)):
             rank = ANNOUNCEMENTS.get(name, 0)
             if rank:

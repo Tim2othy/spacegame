@@ -225,7 +225,9 @@ class ProjectileAI(BasicAI):
         is_homing_phase = time_in_current_cycle <= self.projectile.HOMING_DURATION
 
         # Logic remains the same as original
-        if current_cycle < ROCKET_TIMES_HOMES and is_homing_phase and self.delta_target != Vec2(0, 0):
+        # Destroyed ships don't move anymore, not even along with everything else. So chasing them would look weird.
+        has_target = self.projectile.target.health > 0 and self.delta_target != Vec2(0, 0)
+        if current_cycle < ROCKET_TIMES_HOMES and is_homing_phase and has_target:
             self._execute_ram()
 
         self.projectile.rotation_state = self.projectile.calculate_rotation(self.desired_direction)

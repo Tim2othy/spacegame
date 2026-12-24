@@ -130,9 +130,9 @@ def test_uses_existing_mixer(clock: Clock, monkeypatch: pytest.MonkeyPatch, mixe
     try:
         universe, player, _, played = new_game(monkeypatch, finish_synthesis=False)
         player.launch(player.new_bullet(Vec2(50, 0), Vec2(2500, 0)))
-        for _ in range(20):
+        for _ in range(180):
             universe.step(0.01)
-            clock.now += 0.01
+            clock.now += 0.001
         assert "autocannon" in names(played)
     finally:
         pygame.mixer.quit()
@@ -413,6 +413,7 @@ def test_late_sounds(clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
     assert names(played) == {"boost", "victory"}
     # Better never than late
     played.clear()
+    engine.sounds.pop("singularity", None)
     sounds.play_in(universe, "singularity")
     system.step(0.01)
     clock.now += 1

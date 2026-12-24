@@ -23,6 +23,7 @@ from pygame.math import Vector2 as Vec2
 from events import Message, ShipSpawned, ShotFired
 from physics import GRAVITATIONAL_CONSTANT, Body, Disk, Pos, PosVel
 from systems import System
+from weapons import SwarmRocket
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -1113,8 +1114,9 @@ class HazardSystem(System):
                 phenomenon.distance_to(planet) < planet.radius + phenomenon.radius + 300 for planet in planets
             ):
                 phenomenon.vanish()
-                if isinstance(phenomenon, Wormhole):
-                    phenomenon.other.vanish()
+        # A mouth that leads to one that doesn't exist anymore would drop ships somewhere inside of the star.
+        for wormhole in self.wormholes:
+            wormhole.other.remaining = min(wormhole.other.remaining, wormhole.remaining)
 
     # Rare events
 
@@ -1278,10 +1280,20 @@ class HazardSystem(System):
         """Apply black holes and wormholes to everything that isn't a projectile."""
         universe = self.universe
         wormholes = self.wormholes
+        # Ships that cling to another one (see `pirates.Boarder.host`) go wherever that one goes. Without this, they'd
+        # try to keep up with somebody who's suddenly thousands of units away.
+        riders = {id(ship): (ship, host) for ship in universe.ships if (host := getattr(ship, "host", None)) is not None}
         for disk in [*universe.ships, *self._bodies()] if wormholes else []:
+            if id(disk) in riders:
+                continue
+            before = PosVel(disk, Vec2(0, 0), Vec2(0, 0))
             if any(wormhole.teleport_if_inside(disk) for wormhole in wormholes):
                 for wormhole in wormholes:
                     universe.create_particle_cloud(wormhole, 12, WORMHOLE_COLOR, 200)
+                for rider, host in riders.values():
+                    if host is disk:
+                        rider._shift(disk.pos_relative_to(before))  # noqa: SLF001
+                        rider._add_vel(disk.vel_relative_to(before))  # noqa: SLF001
         for hole in self.black_holes:
             for ship in universe.ships:
                 ship._add_vel(hole.acceleration_of(ship) * dt)  # noqa: SLF001
@@ -1316,6 +1328,8 @@ class HazardSystem(System):
         for projectile in projectiles:
             for wormhole in wormholes:
                 if wormhole.teleport_if_inside(projectile):
+                    if isinstance(projectile, SwarmRocket):
+                        projectile.trail.clear()  # It would be drawn across the whole screen
                     break
             for hole in holes:
                 projectile._add_vel(hole.acceleration_of(projectile) * dt)  # noqa: SLF001
