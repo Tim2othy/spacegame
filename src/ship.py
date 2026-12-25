@@ -378,6 +378,8 @@ class Ship(Mover):
         for projectile in self.projectiles:
             projectile.step(dt)
 
+        if self.health <= 0:
+            return  # Destroyed players stay in the universe, but wrecks don't shoot, boost, or repair themselves.
         self.handle_shooting(dt)
         self.handle_flares(dt)
         self.handle_boost(dt)

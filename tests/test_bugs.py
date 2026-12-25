@@ -9,7 +9,7 @@ from pygame import Color
 from pygame.math import Vector2 as Vec2
 
 from enemies import Sniper
-from hazards import Asteroid, HazardSystem, Wormhole
+from hazards import Asteroid, BlackHole, HazardSystem, Wormhole
 from navy import Cruiser, NavyFighter
 from physics import PosVel
 from pirates import Boarder
@@ -110,6 +110,17 @@ def test_nobody_bumps_into_destroyed_players() -> None:
     assert asteroid.pos_relative_to(player).y < 0
 
 
+def test_destroyed_players_stay_destroyed() -> None:
+    """They repaired themselves, and couldn't be destroyed a second time. Until then, only `main` prevented that."""
+    universe, player = empty_universe()
+    player.health = 0
+    player.shooting = True
+    for _ in range(1000):
+        universe.step(0.01)
+        assert player.projectiles == []
+    assert player.health <= 0
+
+
 # ---------------------------------------------------------------- Stunned ships
 
 
@@ -168,6 +179,22 @@ def test_boarders_follow_through_wormholes() -> None:
         assert boarder.distance_to(player) < 200
         assert boarder.vel_relative_to(player).length() < 1000
     assert player.distance_to(exit_) < player.distance_to(entrance)
+
+
+def test_black_holes_dont_rip_off_boarders() -> None:
+    """Like with wormholes, only the host matters."""
+    universe, player = empty_universe()
+    hazards = add_hazards(universe)
+    player.health = math.inf
+    boarder = universe.add_enemy(at(player, 0, 30), Boarder, relative_to=player)
+    boarder.host = player
+    health = boarder.health
+    hole = BlackHole(PosVel(player, Vec2(0, 30), Vec2(0, 0)))
+    hole.age = 10
+    hazards.phenomena.append(hole)
+    assert hole.swallows(boarder)
+    hazards._affect_ships_and_bodies(0.01)
+    assert boarder.health == health
 
 
 def test_smoke_trails_dont_cross_wormholes() -> None:

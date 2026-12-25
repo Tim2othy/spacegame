@@ -1298,7 +1298,7 @@ class HazardSystem(System):
         for hole in self.black_holes:
             for ship in universe.ships:
                 ship._add_vel(hole.acceleration_of(ship) * dt)  # noqa: SLF001
-                if hole.swallows(ship) and ship.health > 0:
+                if hole.swallows(ship) and ship.health > 0 and id(ship) not in riders:
                     self._chew_up(hole, ship)
             swallowed = set()
             for body in self._bodies():
