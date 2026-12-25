@@ -1282,7 +1282,8 @@ class HazardSystem(System):
         wormholes = self.wormholes
         # Ships that cling to another one (see `pirates.Boarder.host`) go wherever that one goes. Without this, they'd
         # try to keep up with somebody who's suddenly thousands of units away.
-        riders = {id(ship): (ship, host) for ship in universe.ships if (host := getattr(ship, "host", None)) is not None}
+        hosts = [(ship, getattr(ship, "host", None)) for ship in universe.ships]
+        riders = {id(ship): (ship, host) for ship, host in hosts if host is not None}
         for disk in [*universe.ships, *self._bodies()] if wormholes else []:
             if id(disk) in riders:
                 continue

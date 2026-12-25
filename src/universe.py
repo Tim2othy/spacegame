@@ -47,7 +47,7 @@ from sounds import SoundSystem
 from weapons import WeaponSystem
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Sequence
 
     from camera import Camera
     from projectiles import Bullet
@@ -64,6 +64,11 @@ PROJECTILE_DRAW_MARGIN = 400.0  # In worldspace. Some projectiles draw long trac
 INTERCEPTION_RADIUS = 10.0
 BOUNCE_LEEWAY = 50.0
 EXPLOSION_PUSH = 150.0
+PLANET_GRID_SECONDS = 0.05
+"""How often to rebuild the grid for collisions between planets and projectiles."""
+PLANET_GRID_LEEWAY = 100.0
+"""How far planets may move in that time."""
+MAX_CACHED_CHUNKS = 2000
 
 
 class Star(Disk):
@@ -175,6 +180,10 @@ class Universe:
 
         self._pobj_to_planet_chunk: Callable[[Pos], PlanetChunk] = pobj_to_planet_chunk
         self._planet_chunks: dict[PlanetChunk, list[Planet]] = {}
+        self._nearby_chunks: dict[PlanetChunk, list[Planet]] = {}
+        """Cache of all planets in a chunk or next to it. Emptied whenever a planet changes its chunk."""
+        self._planet_grid: SpatialGrid[Disk] | None = None
+        self._planet_grid_seconds: float = 0.0
 
         self._particles: list[Particle] = []
         self._orphaned_projectiles: list[Bullet] = []
@@ -304,6 +313,8 @@ class Universe:
         planet = Planet(relative_to or self.__star, planet_config)
         chunk = self._pobj_to_planet_chunk(planet)
         self._planet_chunks.setdefault(chunk, []).append(planet)
+        self._nearby_chunks.clear()
+        self._planet_grid = None
         return planet
 
     def add_planets(self, num_planets: int) -> list[Planet]:
@@ -362,12 +373,17 @@ class Universe:
             current_min_a = r_a + ORBIT_CLEARANCE * radius_planet
         return planets
 
-    def _nearby_planets(self, pos: Pos) -> Iterator[Planet]:
-        (x, y) = self._pobj_to_planet_chunk(pos)
-        for i in range(-1, 2):
-            for j in range(-1, 2):
-                chunk = (x + i, y + j)
-                yield from self._planet_chunks.get(chunk, [])
+    def _nearby_planets(self, pos: Pos) -> Sequence[Planet]:
+        center = self._pobj_to_planet_chunk(pos)
+        nearby = self._nearby_chunks.get(center)
+        if nearby is None:
+            if len(self._nearby_chunks) >= MAX_CACHED_CHUNKS:
+                self._nearby_chunks.clear()
+            (x, y) = center
+            chunks = [(x + i, y + j) for i in range(-1, 2) for j in range(-1, 2)]
+            nearby = [planet for chunk in chunks for planet in self._planet_chunks.get(chunk, ())]
+            self._nearby_chunks[center] = nearby
+        return nearby
 
     def find_nearest_object_to(self, pos: Pos) -> PosVel | None:
         """Find the nearest object (planet, enemy ship, or star) to the given position."""
@@ -481,11 +497,16 @@ class Universe:
     def collide_bullets(self, dt: float) -> None:
         """Run bullet-collision checks for the last `dt` seconds, and damage ships as a result."""
         origin = self.__star
-        planet_grid: SpatialGrid[Disk] = SpatialGrid(origin, 500, 150)
-        for planet in chain(*self._planet_chunks.values()):
-            planet_grid.insert(planet)
-        if self.star is not None:
-            planet_grid.insert(self.star)
+        # Planets are slow and cover many cells, so don't start from scratch every time.
+        self._planet_grid_seconds += dt
+        if self._planet_grid is None or self._planet_grid_seconds > PLANET_GRID_SECONDS:
+            self._planet_grid_seconds = 0.0
+            self._planet_grid = SpatialGrid(origin, 500, 150 + PLANET_GRID_LEEWAY)
+            for planet in chain(*self._planet_chunks.values()):
+                self._planet_grid.insert(planet)
+        planet_grid = self._planet_grid
+        star = self.star
+        star_reach_squared = (star.radius + 150) ** 2 if star is not None else 0.0
         target_grid: SpatialGrid[Ship | Body] = SpatialGrid(origin, 250, 150)
         for target in chain(self.ships, self.bodies):
             target_grid.insert(target)
@@ -508,7 +529,10 @@ class Universe:
                 if projectile.BLAST_RADIUS > 0:
                     self.explode(projectile, projectile.BLAST_RADIUS, projectile.DAMAGE, projectile.owner)
                 return False
-            for planet in planet_grid.near(projectile):
+            planets = planet_grid.near(projectile)
+            if star is not None and star.distance_squared_to(projectile) < star_reach_squared:
+                planets = (*planets, star)
+            for planet in planets:
                 if planet.swept_intersects_disk(projectile, sweep):
                     self.create_particles_on_disk(planet, projectile, 5, projectile.color, 250)
                     if projectile.BLAST_RADIUS > 0:
@@ -633,7 +657,9 @@ class Universe:
                 planet.step(dt)
                 new_chunk = self._pobj_to_planet_chunk(planet)
                 new_planet_chunks.setdefault(new_chunk, []).append(planet)
-        self._planet_chunks = new_planet_chunks
+        if new_planet_chunks != self._planet_chunks:
+            self._planet_chunks = new_planet_chunks
+            self._nearby_chunks.clear()
 
         self._particles = [p for p in self._particles[-MAX_PARTICLES:] if p.step_and_survives(dt)]
 

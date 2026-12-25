@@ -13,9 +13,9 @@ from hazards import Asteroid, HazardSystem, Wormhole
 from navy import Cruiser, NavyFighter
 from physics import PosVel
 from pirates import Boarder
-from projectiles import Missile
+from projectiles import Bullet, Missile
 from ship import BulletEnemy, EnemyConfig, Faction, MissileEnemy, PlayerConfig, PlayerShip, RocketEnemy, Ship
-from universe import Universe
+from universe import PlanetConfig, Universe
 from weapons import STUNNED, SwarmRocket, WeaponSystem
 
 
@@ -180,3 +180,61 @@ def test_smoke_trails_dont_cross_wormholes() -> None:
         universe.step(0.01)
         assert all(a.distance_to(b) < 500 for a, b in zip(rocket.trail, rocket.trail[1:], strict=False))
     assert rocket.distance_to(player) > 5000
+
+
+# ---------------------------------------------------------------- Caches in the universe
+
+
+def test_nearby_planets_are_up_to_date() -> None:
+    """The result is cached, but planets move and get added."""
+    universe, player = empty_universe(300)
+    for i in range(12):
+        config = PlanetConfig(
+            relative_pos=Vec2(3000 + 1500 * i, 0).rotate(77 * i), relative_vel=Vec2(900, 0).rotate(131 * i), radius=50
+        )
+        universe.add_planet(config)
+    changes = 0
+    previous: set[int] = set()
+    for step in range(1500):
+        universe.step(0.01)
+        if step == 700:
+            universe.add_planet(PlanetConfig(relative_pos=Vec2(200, 0), radius=20), relative_to=player)
+        for pos in (player, *universe.planets):
+            x, y = universe._pobj_to_planet_chunk(pos)
+            expected = {
+                id(planet)
+                for planet in universe.planets
+                if max(abs(a - b) for a, b in zip(universe._pobj_to_planet_chunk(planet), (x, y), strict=True)) <= 1
+            }
+            assert {id(planet) for planet in universe._nearby_planets(pos)} == expected
+        now = {id(planet) for planet in universe._nearby_planets(universe.planets[0])}
+        changes += now != previous
+        previous = now
+    assert changes > 1, "This test should cover planets that change their chunk"
+
+
+@pytest.mark.parametrize("planet_speed", [0, 1500])
+def test_projectiles_hit_moving_planets(planet_speed: float) -> None:
+    """The grid for looking up planets isn't rebuilt in every step."""
+    universe, player = empty_universe()
+    planet = universe.add_planet(
+        PlanetConfig(relative_pos=Vec2(3000, 0), relative_vel=Vec2(0, planet_speed), radius=100), relative_to=player
+    )
+    for step in range(200):
+        universe.step(0.01)
+        # Shoot from right next to the surface, at a different time of the grid's life in each iteration
+        if step % 7 == 0:
+            bullet = Bullet(planet, Vec2(0, 125), Vec2(0, -900), Color("red"))
+            universe._orphaned_projectiles.append(bullet)
+            for _ in range(5):
+                universe.step(0.01)
+            assert bullet not in universe._orphaned_projectiles
+
+
+def test_projectiles_hit_the_star() -> None:
+    universe, _ = empty_universe(300)
+    bullet = Bullet(universe.origin, Vec2(0, 340), Vec2(0, -900), Color("red"))
+    universe._orphaned_projectiles.append(bullet)
+    for _ in range(8):
+        universe.step(0.01)
+    assert universe._orphaned_projectiles == []

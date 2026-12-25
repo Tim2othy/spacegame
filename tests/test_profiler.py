@@ -1,54 +1,93 @@
 import time
 
-from profiler import global_profiler
+import pytest
+
+import profiler
+from profiler import MethodStats, Profiler
 
 
-def test_profiler() -> None:
-    @global_profiler.profile_method
-    def method_a() -> None:
-        time.sleep(0.02)
+class Clock:
+    """A clock that only ticks when told to, so that these tests don't depend on how busy the computer is."""
 
-    @global_profiler.profile_method
+    def __init__(self) -> None:
+        self.now = 123_456_789
+
+    def sleep(self, milliseconds: float) -> None:
+        self.now += round(milliseconds * 1e6)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    monkeypatch.setattr(profiler.time, "perf_counter_ns", lambda: clock.now)
+    return clock
+
+
+def by_name(stats: list[MethodStats]) -> dict[str, MethodStats]:
+    result = {method.name.rpartition(".")[2]: method for method in stats}
+    assert len(result) == len(stats), "Every method should have exactly one entry"
+    return result
+
+
+def test_profiler(clock: Clock) -> None:
+    test_profiler = Profiler()
+
+    @test_profiler.profile_method
+    def method_a(milliseconds: float) -> float:
+        clock.sleep(milliseconds)
+        return 2 * milliseconds
+
+    @test_profiler.profile_method
     def method_b() -> None:
-        time.sleep(0.01)
+        clock.sleep(10)
 
-    @global_profiler.profile_method
+    @test_profiler.profile_method
     def method_c() -> None:
         pass
 
-    method_a()
+    assert method_a(20) == 40, "The result should be passed through"
     method_c()
-    method_a()
+    clock.sleep(1000)  # Time outside of profiled methods doesn't count
+    method_a(20)
     method_b()
+    method_a(50)
 
-    epsilon = 0.1
-    stdev_cap = 1e-4
-    c_millisecond_cap = 15
+    stats = test_profiler.get_stats()
+    assert [method.name.rpartition(".")[2] for method in stats] == ["method_a", "method_b", "method_c"]
+    a, b, c = stats
 
-    stats = global_profiler.get_stats()
-    a_profile_count, b_profile_count, c_profile_count = 0, 0, 0
-    for m in stats:
-        if m.name == "test_profiler.<locals>.method_a":
-            a_profile_count += 1
-            assert (
-                abs(1 - m.total_time / 40) < epsilon
-            ), f"Total time did not match expectation. The difference was {abs(1 - m.total_time / 40)}"
-            assert abs(1 - m.average_time / 20) < epsilon, "Average time did not match expectation"
-            assert abs(1 - m.median_time / 20) < epsilon, "Median time did not match expectation"
-            assert m.standard_deviation < stdev_cap, "Standard deviation should be low"
-        elif m.name == "test_profiler.<locals>.method_b":
-            b_profile_count += 1
-            assert abs(1 - m.total_time / 10) < epsilon, "Total time did not match expectation"
-            assert abs(1 - m.average_time / 10) < epsilon, "Average time did not match expectation"
-            assert abs(1 - m.median_time / 10) < epsilon, "Median time did not match expectation"
-            assert m.standard_deviation == 0, "Standard deviation should be exactly zero"
-        elif m.name == "test_profiler.<locals>.method_c":
-            c_profile_count += 1
-            assert 0 <= m.total_time < c_millisecond_cap, "Total time did not match expectation"
-            assert 0 <= m.average_time < c_millisecond_cap, "Average time did not match expectation"
-            assert 0 <= m.median_time < c_millisecond_cap, "Median time did not match expectation"
-            assert m.standard_deviation == 0, "Standard deviation should be exactly zero"
+    assert a.call_count == 3
+    assert a.total_time == pytest.approx(90)
+    assert a.average_time == pytest.approx(30)
+    assert a.median_time == pytest.approx(20)
+    assert a.standard_deviation > 0
 
-    assert a_profile_count == 1, "method_a should have exactly one entry in stats"
-    assert b_profile_count == 1, "method_b should have exactly one entry in stats"
-    assert c_profile_count == 1, "method_c should have exactly one entry in stats"
+    assert b.call_count == 1
+    assert (b.total_time, b.average_time, b.median_time) == pytest.approx((10, 10, 10))
+    assert b.standard_deviation == 0
+
+    assert c.call_count == 1
+    assert (c.total_time, c.average_time, c.median_time, c.standard_deviation) == (0, 0, 0, 0)
+
+    report = test_profiler.stats_to_str().splitlines()
+    assert len(report) == 5
+    assert "90.000" in report[2]
+
+
+def test_profiler_with_real_clock() -> None:
+    """Sleeping may take much longer than requested if the computer is busy, but never shorter."""
+    test_profiler = Profiler()
+
+    @test_profiler.profile_method
+    def method_a() -> None:
+        time.sleep(0.02)
+
+    before = time.perf_counter()
+    method_a()
+    method_a()
+    elapsed = 1000 * (time.perf_counter() - before)
+
+    a = by_name(test_profiler.get_stats())["method_a"]
+    assert a.call_count == 2
+    assert 39 < a.total_time <= elapsed
+    assert a.average_time == pytest.approx(a.total_time / 2)
