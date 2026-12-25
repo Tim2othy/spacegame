@@ -270,11 +270,16 @@ def create_vignette(size: tuple[int, int], strength: float) -> list[tuple[Surfac
     thickness = max(1, int(min(width, height) * VIGNETTE_THICKNESS))
     # Calculate it at a low resolution and scale it up.
     small = Surface((max(2, width // 10), max(2, height // 10)), depth=32)
-    for x in range(small.get_width()):
-        for y in range(small.get_height()):
-            glow_x = max(0.0, 1 - min(x, small.get_width() - 1 - x) * 10 / thickness) ** 2
-            glow_y = max(0.0, 1 - min(y, small.get_height() - 1 - y) * 10 / thickness) ** 2
-            small.set_at((x, y), Color(int(190 * strength * (1 - (1 - glow_x) * (1 - glow_y))), 0, 0))
+    # It's symmetric, so only calculate one quarter.
+    w, h = small.get_size()
+    dark_x = [1 - max(0.0, 1 - x * 10 / thickness) ** 2 for x in range((w + 1) // 2)]
+    dark_y = [1 - max(0.0, 1 - y * 10 / thickness) ** 2 for y in range((h + 1) // 2)]
+    for x, column in enumerate(dark_x):
+        for y, row in enumerate(dark_y):
+            red = int(190 * strength * (1 - column * row))
+            if red > 0:
+                for pos in ((x, y), (w - 1 - x, y), (x, h - 1 - y), (w - 1 - x, h - 1 - y)):
+                    small.set_at(pos, (red, 0, 0))
     full = pygame.transform.smoothscale(small, size)
     inner_height = max(0, height - 2 * thickness)
     areas = (

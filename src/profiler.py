@@ -2,14 +2,15 @@
 
 import functools
 import time
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from typing import Any
 
 
 # As importing `statistics` breaks pygbag for some
 # reason, we need to roll our own
-def median(values: list[float]) -> float:
+def median(values: Collection[float]) -> float:
     """Return the median of a list of values.
 
     >>> median([1,2,3])
@@ -25,9 +26,12 @@ def median(values: list[float]) -> float:
     return sorted_values[mid]
 
 
-def stdev(values: list[float], mean: float) -> float:
+def stdev(values: Collection[float], mean: float) -> float:
     """Return the standard deviation of a list of values."""
-    return sum((x - mean) ** 2 for x in values) ** 0.5
+    return (sum((x - mean) ** 2 for x in values) / len(values)) ** 0.5
+
+
+MAX_TIMES = 1000
 
 
 @dataclass
@@ -37,7 +41,8 @@ class MethodProfile:
     name: str
     call_count: int = 0
     total_time: float = 0.0
-    times: list[float] = field(default_factory=list)
+    times: deque[float] = field(default_factory=lambda: deque(maxlen=MAX_TIMES))
+    """The most recent execution times. Keeping all of them would leak memory while playing."""
 
 
 @dataclass
@@ -104,7 +109,7 @@ class Profiler:
                 total_time=profile.total_time * 1e-6,
                 average_time=average_t * 1e-6,
                 median_time=median_t * 1e-6,
-                standard_deviation=stdev_t * 1e-12,
+                standard_deviation=stdev_t * 1e-6,
             )
 
         return [to_stat(p) for p in sorted(self._profiles.values(), key=lambda x: x.total_time, reverse=True)]
@@ -124,7 +129,7 @@ class Profiler:
                     f"{method.total_time:>9.3f}",
                     f"{method.average_time:>9.3f}",
                     f"{method.median_time:>9.3f}",
-                    f"{method.standard_deviation:>12.0f}",
+                    f"{method.standard_deviation:>12.3f}",
                 ]
             )
             for method in self.get_stats()
