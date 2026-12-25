@@ -1073,8 +1073,8 @@ class PlayerArsenal(Arsenal):
             self.weapons.remove(weapon)
 
 
-def _do_nothing(dt: float) -> None:
-    """Replace a stunned AI's step-method."""
+def _do_nothing(_: object) -> None:
+    """Replace methods of stunned ships and their AIs."""
 
 
 class WeaponSystem(System):
@@ -1097,6 +1097,8 @@ class WeaponSystem(System):
         """Turn off a ship's AI. It just keeps drifting and spinning."""
         if STUNNED not in ship.status_effects:
             ship.ai.__dict__["step"] = _do_nothing
+            # Some guns, like the navy's turrets, don't care about the AI. They jam.
+            ship.__dict__["launch"] = _do_nothing
             self._stunned.append((ship, ship.ai))
             ship.angular_velocity += random.choice((-1, 1)) * random.uniform(120, 260) * min(1.0, 15 / ship.radius)
         ship.status_effects[STUNNED] = max(seconds, ship.status_effects.get(STUNNED, 0))
@@ -1107,6 +1109,12 @@ class WeaponSystem(System):
         ship.shooting = False
         ship.rotation_state = RotationState.NONE
         ship.thrust_state = ThrustState.NONE
+        # The additional thrusters of `enemies.SpecialEnemy` (a vector) and `navy.FleetShip` (a number and a vector)
+        controls = vars(ship)
+        if "strafe" in controls:
+            controls["strafe"] = type(controls["strafe"])()
+        if "maneuver" in controls:
+            controls["maneuver"] = None
 
     def step(self, dt: float) -> None:
         """Run all effects."""
@@ -1119,6 +1127,7 @@ class WeaponSystem(System):
                 still_stunned.append((ship, ai))
             else:
                 ai.__dict__.pop("step", None)
+                ship.__dict__.pop("launch", None)
         self._stunned = still_stunned
 
         for shell in list(self.shells):

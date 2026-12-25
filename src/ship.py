@@ -378,6 +378,8 @@ class Ship(Mover):
         for projectile in self.projectiles:
             projectile.step(dt)
 
+        if self.health <= 0:
+            return  # Destroyed players stay in the universe, but wrecks don't shoot, boost, or repair themselves.
         self.handle_shooting(dt)
         self.handle_flares(dt)
         self.handle_boost(dt)
@@ -908,7 +910,7 @@ class EnemyAI(BasicAI):
 
     def _execute_search(self) -> None:
         """Set desired direction and thrust state for search behavior."""
-        desired_relative_vel = self.delta_target.normalize() * APPROACH_SPEED
+        desired_relative_vel = self._target_direction() * APPROACH_SPEED
         self.desired_direction = desired_relative_vel + self.delta_target_vel
         self.ship.thrust_state = (
             ThrustState.FORWARD if self.delta_target_vel.length() < APPROACH_SPEED else ThrustState.NONE
@@ -920,7 +922,7 @@ class EnemyAI(BasicAI):
         return ThrustState.FORWARD if is_facing else ThrustState.BACKWARD
 
     def _keep_distance(self) -> ThrustState:
-        approach_speed = (-self.delta_target_vel).dot(self.delta_target.normalize())
+        approach_speed = (-self.delta_target_vel).dot(self._target_direction())
         if approach_speed < APPROACH_LOWER:
             return self._thrust_towards(self.delta_target)
         if approach_speed > APPROACH_UPPER:
