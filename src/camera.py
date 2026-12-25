@@ -21,12 +21,15 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
 
-MIN_ZOOM = 0.04
-MAX_ZOOM = 1.8  # Relative to the camera's base-zoom
+# Both are relative to the camera's base-zoom. At the minimum, a normal ship is still about 15 pixels wide on the main
+# camera. Whatever doesn't fit on screen is the hud's job: It has arrows pointing there, and a minimap.
+MIN_ZOOM = 0.8
+MIN_ZOOM_NARROW = 0.66  # For surfaces that are taller than they are wide, i.e. in splitscreen
+MAX_ZOOM = 1.8
 # These three parameters influence the main camera zoom, for the explanation asume the sun is the closest object
 ZOOM_POWER = 0.97  # Smaller -> when zooming out, the sun gains screen distance more slowly, also zoom out more slow
 ZOOM_ADD = 200  # Larger -> When very zoomed in the screen distance to sun will be smaller
-ZOOM_MULTI = 1000  # Smaller -> Everything is zoomed out more
+ZOOM_MULTI = 1500  # Smaller -> Everything is zoomed out more
 ZOOM_SPEED_SECONDS = 0.2  # Larger -> Zoom out more if things are moving quickly
 
 # How quickly the camera reacts, in 1/s. Zooming out is quicker, because it reveals danger.
@@ -38,8 +41,12 @@ MAX_STEP_SECONDS = 0.1
 FRAMING_RANGE = 4000.0  # Subjects up to this far away fully influence the framing …
 FRAMING_FADE = 3000.0  # … and their influence fades to nothing over this distance
 NEAREST_OBJECT_WEIGHT = 0.4
-LOOK_AMOUNT = 0.35  # How far to look towards the center of the fight
-MAX_LOOK = 0.16  # Relative to the screen-size
+LOOK_AMOUNT = 0.5  # How far to look towards the center of the fight
+MAX_LOOK = 0.22  # Relative to the screen-size
+
+# The target (usually the closest enemy) has to be this many pixels away from the edge, relative to the screen-size
+TARGET_MARGIN = 0.07
+TARGET_FADE = 1.35  # Give up on showing targets that are this many times too far away
 
 # Shaking: `trauma` is in [0, 1], and the screen shakes proportionally to its square
 TRAUMA_DECAY = 1.3  # per second
@@ -168,11 +175,14 @@ class Camera(Pos):
         if not (math.isfinite(zoom) and zoom > 0):
             raise ValueError
         self._BASE_ZOOM: float = zoom
+        self._MIN_ZOOM: float = zoom * (MIN_ZOOM if surface.get_width() >= surface.get_height() else MIN_ZOOM_NARROW)
         self._zoom: float = zoom
         self._zoom_velocity: float = 0.0  # of log(zoom)
         self.nearest_object: PosVel | None = None
         self.subjects: Sequence[PosVel] = ()
-        """Things that should be visible, if possible, like everyone participating in the fight."""
+        """Things that influence the zoom and what to look at, like everyone participating in the fight."""
+        self.target: PosVel | None = None
+        """The most important subject. If it's not too far away, it's always visible."""
 
         self._surface: pygame.Surface = surface
         surface_size: tuple[int, int] = surface.get_size()
@@ -240,12 +250,27 @@ class Camera(Pos):
             return 0.0, center
         return distance_sum / weight_sum, center / weight_sum
 
+    def _target_framing(self, target: PosVel) -> tuple[float, float]:
+        """Return the zoom at which `target` just fits on screen, and how much we should care, from 0 to 1.
+
+        Targets that are too far away get less and less important.
+        """
+        delta = target.pos_relative_to(self._tracking)
+        # We're going to look towards the target
+        reach = self._surface_size / 2 + Vec2(1, 1) * min(self._surface_size) * (0.7 * MAX_LOOK - TARGET_MARGIN)
+        radius = getattr(target, "radius", 0.0)
+        zoom = 1 / max((abs(delta.x) + radius) / reach.x, (abs(delta.y) + radius) / reach.y, 1e-9)
+        if zoom >= self._MIN_ZOOM:
+            return zoom, 1.0
+        return self._MIN_ZOOM, max(0.0, 1 - math.log(self._MIN_ZOOM / zoom) / math.log(TARGET_FADE))
+
     def _update_framing(self, dt: float) -> None:
         """Smoothly change zoom and position so that everything interesting is visible.
 
         Typical values for a base-zoom of 0.5 are:
-        dist =  600 and zoom =  0.7
-        dist = 2500 and zoom =  0.23
+        dist =  600 and zoom =  0.9
+        dist = 1000 and zoom =  0.73
+        dist = 1800 and zoom =  0.45
         """
         distance, center = self._framing()
         if distance == 0:
@@ -253,10 +278,15 @@ class Camera(Pos):
         else:
             # Inverse relationship produces sensible zooming
             new_zoom = ZOOM_MULTI * self._BASE_ZOOM / (distance**ZOOM_POWER + ZOOM_ADD)
-            new_zoom = max(MIN_ZOOM, min(MAX_ZOOM * self._BASE_ZOOM, new_zoom))
+            new_zoom = max(self._MIN_ZOOM, min(MAX_ZOOM * self._BASE_ZOOM, new_zoom))
 
         # Zooming feels linear if the logarithm is
         old, new = math.log(self._zoom), math.log(new_zoom)
+        if self.target is not None:
+            target_zoom, importance = self._target_framing(self.target)
+            new += importance * min(0.0, math.log(target_zoom) - new)
+            # Don't get distracted by whatever is closer
+            center = center.lerp(self.target.pos_relative_to(self._tracking), importance)
         rate = ZOOM_OUT_RATE if new < old else ZOOM_IN_RATE
         old, self._zoom_velocity = spring(old, self._zoom_velocity, new, rate, dt)
         self._zoom = math.exp(old)

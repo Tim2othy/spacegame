@@ -838,6 +838,8 @@ class EffectSystem(System):
 
         camera.subjects = [ship for ship in self.universe.ai_ships if ship.targetable]
         camera.subjects += [wreck.ship for wreck in self._wrecks]
+        enemy = tracking.closest_enemy if isinstance(tracking, PlayerShip) else None
+        camera.target = enemy if enemy is not None and enemy.health > 0 and enemy.targetable else None
 
         for shake in self._shakes:
             if shake.number <= state.last_shake:
@@ -924,13 +926,13 @@ class EffectSystem(System):
             return
         # A single glow would be gigantic. Instead, place many glows along the edge.
         glow_radius = min(star.radius * 0.6, 300 / zoom)
-        n = max(12, int(math.tau * star.radius / (glow_radius * 0.33)))
+        n = max(12, int(math.tau * star.radius / (glow_radius * 0.5)))
         time = self.universe.time
         for i in range(n):
             angle = math.tau * i / n + 0.01 * time
             flicker = 0.85 + 0.15 * math.sin(i * 2.4 + 0.7 * time)
             pos = PosVel(star, Vec2(math.cos(angle), math.sin(angle)) * star.radius * 0.99, Vec2(0, 0))
-            camera.draw_glow(star.color, pos, glow_radius * flicker, 0.27)
+            camera.draw_glow(star.color, pos, glow_radius * flicker, 0.4)
 
     def _draw_rings(self, camera: Camera, shift: Vec2) -> None:
         surface = camera._surface  # noqa: SLF001

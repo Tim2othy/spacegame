@@ -43,9 +43,14 @@ ENDING_TIME_SCALE = 0.3
 INPUT_LOCK_SECONDS = 0.7
 """How long the end screen ignores keys. The player was probably still pressing some when the game ended."""
 
+BRIEFING_SECONDS = 5.0
+"""How long a game waits for the first key at most, so that new players can read what to do."""
+
 BACKGROUND_COLOR = Color(5, 7, 14)
 SELECTED_COLOR = Color(120, 220, 255)
 VICTORY_COLOR = Color(120, 255, 170)
+PLAYER_COLORS = (Color(130, 255, 180), Color(255, 205, 90))
+"""The first one is also the color of players in the hud. Enemies are red or purple, and allies are blue."""
 CONFIRM_KEYS = (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE)
 
 OPTION_TEXTS = {
@@ -70,6 +75,13 @@ MODE_DESCRIPTIONS = {
     GameMode.SPECTATE: "Lean back and watch others blow each other up.",
 }
 
+BRIEFINGS = {
+    GameMode.CLASSIC: "Destroy all three enemies. Arrows at the edge of the screen point at them.",
+    GameMode.SURVIVAL: "Survive wave after wave. Arrows at the edge of the screen point at your enemies.",
+    GameMode.BATTLE: "Blue ships are on your side. Destroy the others!",
+}
+"""What's shown at the start of a game."""
+
 ACTION_LABELS = {
     # The left thruster is on the ship's left side, so it turns the ship to the right.
     "thruster_L": "Turn right",
@@ -84,7 +96,7 @@ ACTION_LABELS = {
     "release_flares": "Flares (distract missiles)",
     "boost": "Boost",
     "cycle_weapon": "Next weapon",
-    "special": "Special ability",
+    "special": "EMP (stuns, stops bullets)",
 }
 """What the fields of the ship-inputs do."""
 
@@ -256,8 +268,9 @@ class Game:
         try:
             while True:
                 await self.show_menu()
-                while await self.play() == Choice.RESTART:
-                    pass
+                choice = await self.play(briefing=True)
+                while choice == Choice.RESTART:
+                    choice = await self.play()
         except QuitGame:
             pass
 
@@ -317,9 +330,7 @@ class Game:
                 pygame.draw.rect(screen, Color(22, 36, 56), Rect(left - 24, y - 11, 720, 46), border_radius=6)
             text.draw(screen, option_name(name), (left, y), 38, color)
             value = option_label(getattr(self.options, name))
-            text.draw(
-                screen, f"<  {value}  >" if i == selected else value, (left + 550, y), 38, color, anchor="midtop"
-            )
+            text.draw(screen, f"<  {value}  >" if i == selected else value, (left + 550, y), 38, color, anchor="midtop")
 
         y = top + len(names) * row_height + 24
         for line in text.wrap(option_description(self.options, names[selected]), 30, 690):
@@ -367,7 +378,7 @@ class Game:
             for i, player in enumerate(players)
         ]
 
-    async def play(self) -> Choice:
+    async def play(self, *, briefing: bool = False) -> Choice:
         """Play one game, and return what to do afterwards."""
         self.screen.fill(BACKGROUND_COLOR)
         self.text.draw(self.screen, "Launching...", tuple(SCREEN_SIZE / 2), 52, DIM_COLOR, anchor="center")
@@ -376,10 +387,15 @@ class Game:
 
         universe, players = Universe.from_options(self.options)
         self.universe = universe
+        prepare_players(players)
+        for ship in universe.ai_ships:
+            ship.forward = ship.get_faced_direction()  # Otherwise, they'd have no direction during the briefing
         cameras = self._create_cameras(players)
         unsimulated_seconds = 0.0
         outcome: str | None = None
         ending_seconds = 0.0
+        if briefing and self.options.mode in BRIEFINGS:
+            await self._show_briefing(universe, cameras)
         self.clock.tick()
 
         while True:
@@ -412,6 +428,22 @@ class Game:
                     outcome = "defeat"
 
             self._draw_game(universe, cameras)
+            pygame.display.flip()
+            await asyncio.sleep(0)
+
+    async def _show_briefing(self, universe: Universe, cameras: list[tuple[PlayerShip, Camera]]) -> None:
+        """Wait before the game starts, until the player presses a key or had enough time to read."""
+        seconds = 0.0
+        self.clock.tick()
+        while seconds < BRIEFING_SECONDS and not self._pressed_keys():
+            seconds += self.clock.tick(MENU_FPS) / 1000
+            self._draw_game(universe, cameras)
+            center = SCREEN_SIZE.x / 2
+            title = option_label(self.options.mode).upper()
+            y = self.text.draw(self.screen, title, (center, 190), 90, SCORE_COLOR, anchor="midtop").bottom + 8
+            text = BRIEFINGS[self.options.mode]
+            y = self.text.draw(self.screen, text, (center, y), 34, TEXT_COLOR, anchor="midtop").bottom + 14
+            self.text.draw(self.screen, "Press any key", (center, y), 26, DIM_COLOR, anchor="midtop")
             pygame.display.flip()
             await asyncio.sleep(0)
 
@@ -534,6 +566,13 @@ class Game:
             self.text.draw(self.screen, label, (center, y), 44, color, anchor="midtop")
             y += 58
         return y
+
+
+def prepare_players(players: list[PlayerShip]) -> None:
+    """Make players easy to recognize and to tell apart, even before their first step."""
+    for player, color in zip(players, PLAYER_COLORS, strict=False):
+        player.color = Color(color)
+        player.forward = player.get_faced_direction()
 
 
 def control_players(players: list[PlayerShip], keys: pygame.key.ScancodeWrapper) -> None:

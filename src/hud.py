@@ -11,15 +11,21 @@ import pygame
 from pygame import Color, Rect, Surface
 from pygame.math import Vector2 as Vec2
 
-from events import Message, ProjectileHit, ShipDestroyed
-from physics import FUEL, PosVel
+from director import BattleDirector, SpectateDirector
+from events import Message, PickupCollected, ProjectileHit, ShipDestroyed, ShotFired
+from navy import NAVY_GLOW, WINGMAN_GOLD
+from physics import FUEL, PosVel, RotationState, ThrustState
+from pirates import RADIO_COLOR
 from profiler import global_profiler
 from projectiles import Rocket
 from ship import BOOST_COOLDOWN, FLARE_RATE_OF_FIRE, Faction, PlayerShip
 from systems import System
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from camera import Camera
+    from director import CameraOperator
     from ship import Ship
     from universe import Universe
 
@@ -39,20 +45,28 @@ WARNING_COLOR = Color(255, 70, 50)
 SHIELD_COLOR = Color(80, 190, 255)
 FUEL_COLOR = Color(255, 170, 60)
 BOOST_COLOR = Color(190, 140, 255)
+EMP_COLOR = Color(110, 230, 255)
 FLARE_BAR_COLOR = Color(255, 235, 110)
 BAR_BACKGROUND = Color(30, 34, 42)
 REPAIRABLE_COLOR = Color(45, 95, 60)
 GHOST_COLOR = Color(255, 240, 200)
-PANEL_COLOR = Color(8, 12, 20, 150)
+PANEL_COLOR = Color(8, 12, 20, 185)
 PANEL_BORDER_COLOR = Color(70, 90, 115, 200)
 
 NARROW_WIDTH = 1200
 """Surfaces narrower than this (i.e. in splitscreen) get a smaller hud."""
 MARGIN = 14
-MAX_FEED_MESSAGES = 6
-MAX_BIG_MESSAGES = 3
+MAX_FEED_MESSAGES = 4
+MAX_BIG_MESSAGES = 2
+MAX_TOASTS = 4
+CHATTER_COLORS = {tuple(color) for color in (RADIO_COLOR, NAVY_GLOW, WINGMAN_GOLD)}
+"""Messages in one of these colors, that name their sender, are just for fun. Real information is more important."""
+OBJECTIVE_SEPARATOR = "  |  "
+"""What the director puts between multiple objectives."""
 FADE_SECONDS = 0.6
 MAX_BOSS_BARS = 3
+TEMPORARY_SHIELD = 1000
+"""Shields this strong are just a way to make somebody invincible for a moment."""
 LOW_HEALTH = 0.35
 LOW_FUEL = 0.15
 GHOST_SPEED = 0.02
@@ -63,15 +77,35 @@ MAX_ALLY_INDICATORS = 2
 MAX_MISSILE_INDICATORS = 4
 INDICATOR_AXES = (0.43, 0.4)
 """Half the width and height of the ellipse that indicators are drawn on, relative to the surface."""
+INDICATOR_SPACING = 46
+"""Arrows closer together than this many pixels are merged, or moved apart if they have different colors."""
+GUNFIRE_SECONDS = 0.35
+"""How long arrows flash after whoever they're pointing at has shot at the player."""
 MISSILE_WARNING_DISTANCE = 6000.0
 MISSILE_DANGER_DISTANCE = 2500.0
+TOAST_SECONDS = 2.0
 HIT_INDICATOR_SECONDS = 0.7
+ARROW_KEYS = {
+    pygame.K_LEFT: Vec2(-1, 0),
+    pygame.K_RIGHT: Vec2(1, 0),
+    pygame.K_UP: Vec2(0, -1),
+    pygame.K_DOWN: Vec2(0, 1),
+}
+"""Keys that are shown as an arrow, and its direction."""
+
 POPUP_SECONDS = 1.2
 
 MINIMAP_SIZE = 210
 MINIMAP_PLANET_COLOR = Color(85, 92, 105)
 MINIMAP_MIN_RADIUS = 9000.0
 MINIMAP_MAX_RADIUS = 30000.0
+MARKER_MAX_ZOOM = 0.9
+"""The marker around the player's ship is invisible at this zoom, because the ship is big enough."""
+
+CONTROLS_SECONDS = 16.0
+"""How long the controls are shown at the start of a game, unless the player has already used all of them."""
+CONTROLS_FADE_SECONDS = 1.0
+
 VIGNETTE_THICKNESS = 0.16
 """Relative to the surface's smaller side."""
 VIGNETTE_LEVELS = 5
@@ -156,8 +190,21 @@ class TextRenderer:
 
 def key_name(key: int) -> str:
     """Return how to display a pygame-key."""
+    if key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+        return "Enter"
     name = pygame.key.name(key)
     return name.upper() if len(name) == 1 else name.capitalize()
+
+
+def short_name(name: str) -> str:
+    """Return a ship's name without its nickname.
+
+    >>> short_name("Skiff 'Crooked Doubloon'")
+    'Skiff'
+    >>> short_name('Admiral "Bad Orbit" Rackham')
+    'Admiral "Bad Orbit" Rackham'
+    """
+    return name.split(" '")[0]
 
 
 def health_color(fraction: float) -> Color:
@@ -255,6 +302,10 @@ class _ShownMessage:
         """Return the message's text, and how often it was repeated."""
         return self.message.text if self.count == 1 else f"{self.message.text} (x{self.count})"
 
+    def is_chatter(self) -> bool:
+        """Return whether nobody would miss the message."""
+        return not self.message.big and tuple(self.message.color) in CHATTER_COLORS and ": " in self.message.text
+
 
 @dataclass
 class _Popup:
@@ -263,6 +314,63 @@ class _Popup:
     pos: PosVel
     text: str
     age: float = 0.0
+
+
+@dataclass
+class _Toast:
+    """Text above the ship of the only player it's relevant for."""
+
+    player: PlayerShip
+    text: str
+    color: Color
+    age: float = 0.0
+
+
+@dataclass
+class _KeyHint:
+    """Reminds a player of a key, until it's been used."""
+
+    label: str
+    keys: list[int]
+    is_used: Callable[[PlayerShip], bool]
+    used_for: float = 0.0
+    """How many seconds ago the player has used it."""
+
+
+def key_hints(player: PlayerShip) -> list[_KeyHint]:
+    """Return what a new player needs to know about the controls of `player`."""
+
+    def is_moving(player: PlayerShip) -> bool:
+        return player.thrust_state != ThrustState.NONE
+
+    candidates: list[tuple[str, tuple[str, ...], Callable[[PlayerShip], bool]]] = [
+        ("Fly", ("west", "north", "south", "east"), is_moving),
+        # The right thruster turns the ship to the left
+        ("Turn", ("thruster_R", "thruster_L"), lambda player: player.rotation_state != RotationState.NONE),
+        ("Fly", ("thruster_forward", "thruster_backward"), is_moving),
+        ("Shoot", ("shoot",), lambda player: player.shooting),
+        ("Boost", ("boost",), lambda player: player.boost),
+        ("EMP", ("special",), lambda player: player.special),
+        ("Flares", ("release_flares",), lambda player: player.releasing_flares),
+    ]
+    keys = player.ship_input
+    return [
+        _KeyHint(label, [getattr(keys, name) for name in names], is_used)
+        for label, names, is_used in candidates
+        if all(hasattr(keys, name) for name in names)
+    ]
+
+
+@dataclass
+class _Indicator:
+    """An arrow at the edge of the screen."""
+
+    tip: Vec2
+    color: Color
+    size: float
+    distance: float | None
+    count: int = 1
+    flashing: bool = False
 
 
 @dataclass
@@ -304,33 +412,83 @@ class HudSystem(System):
         self._announcements: list[_ShownMessage] = []
         self._popups: list[_Popup] = []
         self._hits: list[_Hit] = []
+        self._toasts: list[_Toast] = []
+        self._pickup: PickupCollected | None = None
+        """What was just collected. The next message will probably be about it."""
+        self._gunfire: dict[int, float] = {}
+        """When ships last shot at a player, by the ship's id."""
+        self._key_hints: dict[int, list[_KeyHint]] = {}
+        """What each player still has to try, by their id."""
         self._last_score = universe.stats.score
         self._views: dict[int, _View] = {}
         self._panels: dict[tuple[int, int], Surface] = {}
         universe.events.subscribe(Message, self._on_message)
         universe.events.subscribe(ShipDestroyed, self._on_ship_destroyed)
         universe.events.subscribe(ProjectileHit, self._on_projectile_hit)
+        universe.events.subscribe(PickupCollected, self._on_pickup_collected)
+        universe.events.subscribe(ShotFired, self._on_shot_fired)
 
     # Events and time
 
     def _on_message(self, message: Message) -> None:
-        messages, limit = (
-            (self._announcements, MAX_BIG_MESSAGES) if message.big else (self._feed, MAX_FEED_MESSAGES)
-        )
-        for shown in messages:
+        pickup, self._pickup = self._pickup, None
+        if pickup is not None and not message.big and message.color == pickup.color:
+            self._add_toast(_Toast(pickup.player, message.text, message.color))
+            return
+        if message.big:
+            self._add_announcement(message)
+            return
+        for shown in self._feed:
             if shown.message.text == message.text:
                 shown.message = message
                 shown.age = min(shown.age, 0.2)
-                shown.count += 0 if message.big else 1
+                shown.count += 1
                 return
-        messages.append(_ShownMessage(message))
-        del messages[:-limit]
+        new = _ShownMessage(message)
+        if new.is_chatter():
+            # One conversation at a time, and only if there's nothing more important to read.
+            self._feed = [shown for shown in self._feed if not shown.is_chatter()]
+            if len(self._feed) >= MAX_FEED_MESSAGES - 1:
+                return
+        self._feed.append(new)
+        while len(self._feed) > MAX_FEED_MESSAGES:
+            self._feed.remove(next((shown for shown in self._feed if shown.is_chatter()), self._feed[0]))
+
+    def _add_announcement(self, message: Message) -> None:
+        for shown in self._announcements:
+            if message.text in shown.message.text:
+                shown.age = min(shown.age, 0.2)
+                return
+        # Something more detailed replaces the old announcement
+        self._announcements = [shown for shown in self._announcements if shown.message.text not in message.text]
+        self._announcements.append(_ShownMessage(message))
+        del self._announcements[:-MAX_BIG_MESSAGES]
+
+    def _add_toast(self, toast: _Toast) -> None:
+        self._toasts = [other for other in self._toasts if (other.player, other.text) != (toast.player, toast.text)]
+        self._toasts.append(toast)
+        others = [other for other in self._toasts if other.player is toast.player]
+        if len(others) > MAX_TOASTS:
+            self._toasts.remove(others[0])
+
+    def _on_pickup_collected(self, event: PickupCollected) -> None:
+        self._pickup = event
+
+    def _on_shot_fired(self, event: ShotFired) -> None:
+        if getattr(event.ship, "target", None) in self.universe.player_ships:
+            self._gunfire[id(event.ship)] = self.universe.time
 
     def _on_ship_destroyed(self, event: ShipDestroyed) -> None:
         # The director runs before the hud, so the score already includes this ship.
         points = self.universe.stats.score - self._last_score
         self._last_score = self.universe.stats.score
-        if points > 0 and not isinstance(event.ship, PlayerShip):
+        self._gunfire.pop(id(event.ship), None)
+        if self._spectated() is not None:
+            killer = event.killer
+            if killer is not None and killer is not event.ship:
+                text = f"{killer.NAME}  destroyed  {event.ship.NAME}"
+                self._on_message(Message(text, FACTION_COLORS[killer.faction], 5.0))
+        elif points > 0 and not isinstance(event.ship, PlayerShip):
             self._popups.append(_Popup(PosVel(event.ship, Vec2(0, 0), Vec2(0, 0)), f"+{points}"))
 
     def _on_projectile_hit(self, event: ProjectileHit) -> None:
@@ -345,16 +503,30 @@ class HudSystem(System):
     def step(self, dt: float) -> None:
         """Let messages grow old."""
         self._last_score = self.universe.stats.score
-        for item in chain(self._feed, self._announcements, self._popups, self._hits):
+        self._pickup = None
+        if self.universe.time < CONTROLS_SECONDS:
+            for player in self.universe.player_ships:
+                for hint in self._hints_for(player):
+                    if hint.used_for > 0 or hint.is_used(player):
+                        hint.used_for += dt
+        for item in chain(self._feed, self._announcements, self._popups, self._hits, self._toasts):
             item.age += dt
         self._feed = [shown for shown in self._feed if shown.age < shown.message.seconds]
         self._announcements = [shown for shown in self._announcements if shown.age < shown.message.seconds]
+        if self._toasts:
+            self._toasts = [toast for toast in self._toasts if toast.age < TOAST_SECONDS]
         if self._popups:
             for popup in self._popups:
                 popup.pos.step(dt)
             self._popups = [popup for popup in self._popups if popup.age < POPUP_SECONDS]
         if self._hits:
             self._hits = [hit for hit in self._hits if hit.age < HIT_INDICATOR_SECONDS]
+
+    def _hints_for(self, player: PlayerShip) -> list[_KeyHint]:
+        """Return which keys `player` has already tried, and which ones not."""
+        if id(player) not in self._key_hints:
+            self._key_hints[id(player)] = key_hints(player)
+        return self._key_hints[id(player)]
 
     # Drawing
 
@@ -379,18 +551,42 @@ class HudSystem(System):
     def draw_hud(self, camera: Camera, player: PlayerShip) -> None:
         """Draw everything on top of the view of the `camera` following `player`."""
         view = self._view(camera, player)
+        operator = self._spectated(player)
+        if operator is not None:
+            self._draw_ship_bars(view, camera, player, operator.focus)
+            self._draw_minimap(view, camera, player, [], is_ship=False)
+            y = self._draw_battle_bar(view)
+            self._draw_boss_bars(view, y)
+            self._draw_battle_info(view)
+            self._draw_watched_ship(view, operator.focus)
+            self._draw_messages(view, player)
+            return
         missiles = self._incoming_missiles(player)
         self._draw_vignette(view, player)
-        self._draw_ship_bars(view, camera, player)
+        self._draw_ship_bars(view, camera, player, player.closest_enemy)
+        self._draw_player_marker(view, camera, player)
         self._draw_popups(view, camera)
         self._draw_hits(view, camera, player)
         self._draw_minimap(view, camera, player, missiles)
         self._draw_score(view)
-        self._draw_boss_bars(view)
+        self._draw_boss_bars(view, self._draw_battle_bar(view))
         self._draw_ship_panel(view, player)
         self._draw_indicators(view, camera, player, missiles)
         self._draw_missile_warning(view, player, missiles)
+        self._draw_toasts(view, camera, player)
+        self._draw_key_hints(view, player)
         self._draw_messages(view, player)
+
+    def _director[T](self, director_type: type[T]) -> T | None:
+        """Return the universe's director, if it has that type."""
+        return next((system for system in self.universe.systems if isinstance(system, director_type)), None)
+
+    def _spectated(self, player: PlayerShip | None = None) -> CameraOperator | None:
+        """Return who's controlling the camera, if `player` (or any player, if it's None) is just watching."""
+        director = self._director(SpectateDirector)
+        if director is None:
+            return None
+        return next((operator for operator in director.operators if player in (None, operator.player)), None)
 
     def _is_noticeable(self, ship: Ship, player: PlayerShip) -> bool:
         """Return whether the hud may tell `player` about `ship`. It doesn't give away cloaked enemies."""
@@ -445,8 +641,8 @@ class HudSystem(System):
             # This is several times faster than using transparency.
             view.surface.blit(part, pos, special_flags=pygame.BLEND_RGB_ADD)
 
-    def _draw_ship_bars(self, view: _View, camera: Camera, player: PlayerShip) -> None:
-        """Draw small bars above damaged ships, and mark the closest enemy."""
+    def _draw_ship_bars(self, view: _View, camera: Camera, player: PlayerShip, marked: Ship | None) -> None:
+        """Draw small bars above damaged ships, and mark the most important one."""
         zoom: float = camera._zoom  # noqa: SLF001
         for ship in self.universe.ships:
             if not self._is_noticeable(ship, player):
@@ -456,10 +652,17 @@ class HudSystem(System):
                 continue
             color = FACTION_COLORS[ship.faction]
             radius = max(7.0, ship.radius * 3 * zoom)
-            if ship is player.closest_enemy:
+            if isinstance(ship, PlayerShip):
+                name_pos = (pos.x, pos.y - radius - 14)
+                number = self.universe.player_ships.index(ship) + 1
+                self.text.draw(view.surface, f"P{number}", name_pos, view.px(24), ship.color, anchor="midbottom")
+            if ship is marked:
                 self._draw_brackets(view.surface, color, pos, radius + 4)
                 name_pos = (pos.x, pos.y + radius + 8)
-                self.text.draw(view.surface, ship.NAME, name_pos, view.px(20), color, anchor="midtop", alpha=0.85)
+            if ship is marked and not ship.IS_BOSS:  # (Their name is already at the top)
+                self.text.draw(
+                    view.surface, short_name(ship.NAME), name_pos, view.px(20), color, anchor="midtop", alpha=0.85
+                )
             damaged = ship.health < ship.MAX_HEALTH or ship.shield < ship.MAX_SHIELD
             if not damaged or ship.IS_BOSS:
                 continue
@@ -471,6 +674,23 @@ class HudSystem(System):
                 rect.move_ip(0, -4)
                 rect.height = 3
                 draw_bar(view.surface, rect, fraction_of(ship.shield, ship.MAX_SHIELD), SHIELD_COLOR)
+
+    @staticmethod
+    def _draw_player_marker(view: _View, camera: Camera, player: PlayerShip) -> None:
+        """Help the player to find their ship, and to see where it's facing, if it's tiny."""
+        zoom: float = camera._zoom  # noqa: SLF001
+        strength = min(1.0, 3 * (1 - zoom / MARKER_MAX_ZOOM))
+        if player.health <= 0 or strength < 0.3:  # noqa: PLR2004
+            return
+        center: Vec2 = camera._world_to_surface(player)  # noqa: SLF001
+        color = Color("black").lerp(player.color, strength)
+        forward = player.get_faced_direction()
+        distance = max(23.0, 45 * zoom)
+        arc = [center + forward.rotate(angle) * distance for angle in range(-50, 51, 20)]
+        pygame.draw.lines(view.surface, color, closed=False, points=arc, width=2)
+        for i in range(1, 4):
+            point = center + forward * (distance + 12 * i)
+            view.surface.fill(color.lerp(Color("black"), 0.22 * i), (point.x - 1, point.y - 1, 3, 3))
 
     @staticmethod
     def _draw_brackets(surface: Surface, color: Color, center: Vec2, radius: float) -> None:
@@ -515,7 +735,7 @@ class HudSystem(System):
         parts += [f"Kills {stats.kills}", f"Enemies {len(self.universe.enemies_of_players())}"]
         # text, size, color
         rows = [("   ".join(parts), view.px(26), TEXT_COLOR)]
-        rows += [(line, view.px(24), DIM_COLOR) for line in self.text.wrap(stats.objective, view.px(24), max_width)]
+        rows += self._objective_rows(view, max_width)
         score = self.text.render(f"{stats.score:,}", view.px(52), SCORE_COLOR)
         texts = [self.text.render_fitting(text, size, color, max_width) for text, size, color in rows]
 
@@ -536,24 +756,109 @@ class HudSystem(System):
             view.surface.blit(text, (x, y))
             y += text.get_height() + 2
 
-    def _draw_boss_bars(self, view: _View) -> None:
-        """Draw the health of bosses at the top."""
+    def _objective_rows(self, view: _View, max_width: float) -> list[tuple[str, int, Color]]:
+        """Return the text, size and color of what the players should be doing."""
+        objectives = [text for text in self.universe.stats.objective.split(OBJECTIVE_SEPARATOR) if text]
+        director = self._director(BattleDirector)
+        if director is not None:
+            # There's a bar for this
+            objectives = [text for text in objectives if text != BattleDirector.objective(director)]
+        elif not objectives and self.universe.enemies_of_players():
+            objectives = ["Destroy all enemies"]
+        size = view.px(24)
+        return [(line, size, DIM_COLOR) for text in objectives for line in self.text.wrap(text, size, max_width)]
+
+    def _top_center(self, view: _View) -> tuple[float, int]:
+        """Return the center and width of the space between score and minimap."""
+        width = round(min(640, view.size.x * 0.42))
+        # Preferably in the middle of the screen
+        leftmost, rightmost = view.size.x * 0.31, view.size.x - 2 * MARGIN - view.px(MINIMAP_SIZE)
+        return max(leftmost + width / 2, min(rightmost - width / 2, view.size.x / 2)), width
+
+    def _draw_battle_bar(self, view: _View) -> int:
+        """Show how much is left of both fleets, if there are any. Return where the next thing can be drawn."""
+        director = self._director(BattleDirector)
+        if director is None or len(director.sides) < 2:  # noqa: PLR2004
+            return MARGIN
+        center, width = self._top_center(view)
+        half = width // 2 - 2
+        height = view.px(14)
+        for side, sign in zip(director.sides, (-1, 1), strict=False):
+            color = FACTION_COLORS[side.faction]
+            strength = min(1.0, director.strength(side))
+            anchor = "topleft" if sign < 0 else "topright"
+            label = f"{side.name.upper()}  {100 * strength:.0f}%"
+            text_pos = (center + sign * width / 2, MARGIN)
+            bottom = self.text.draw(view.surface, label, text_pos, view.px(26), color, anchor=anchor).bottom
+            # The bars shrink towards the center, so the front moves towards whoever is losing
+            rect = Rect(round(center - half - 2 if sign < 0 else center + 2), bottom + 2, half, height)
+            view.surface.fill(BAR_BACKGROUND, rect)
+            left = round(half * strength)
+            rect = Rect(rect.right - left if sign < 0 else rect.left, rect.top, left, height)
+            view.surface.fill(color, rect)
+            view.surface.fill(color.lerp(WHITE, 0.45), (rect.left, rect.top, rect.width, max(1, height // 6)))
+        self.text.draw(view.surface, "VS", (center, MARGIN), view.px(26), DIM_COLOR, anchor="midtop")
+        return bottom + height + 12
+
+    def _draw_battle_info(self, view: _View) -> None:
+        """Tell a spectator how the battle is going."""
+        director = self._director(BattleDirector)
+        if director is None:
+            return
+        max_width = view.size.x * 0.28 - 16
+        rows = [
+            (f"{side.name}: {len(director.fleet(side))} ships fighting", view.px(26), FACTION_COLORS[side.faction])
+            for side in director.sides
+        ]
+        rows += self._objective_rows(view, max_width)
+        texts = [self.text.render_fitting(text, size, color, max_width) for text, size, color in rows]
+        if not texts:
+            return
+        width = math.ceil((max(text.get_width() for text in texts) + 16) / 20) * 20
+        self._panel(view.surface, Rect(MARGIN, MARGIN, width, sum(text.get_height() + 2 for text in texts) + 12))
+        y = MARGIN + 7
+        for text in texts:
+            view.surface.blit(text, (MARGIN + 8, y))
+            y += text.get_height() + 2
+
+    def _draw_watched_ship(self, view: _View, ship: Ship | None) -> None:
+        """Tell a spectator who they're looking at, and who that's fighting against."""
+        if ship is None or ship.health <= 0:
+            return
+        ships = [ship]
+        opponent = getattr(ship, "target", None)
+        if opponent is not None and opponent.health > 0 and ship.is_hostile_to(opponent) and opponent.targetable:
+            ships.append(opponent)
+        row_height = view.px(50)
+        panel = Rect(MARGIN, 0, view.px(330), row_height * len(ships) + view.px(14))
+        panel.bottom = round(view.size.y) - MARGIN
+        self._panel(view.surface, panel)
+        x, y = panel.left + view.px(12), panel.top + view.px(10)
+        width = panel.width - view.px(24)
+        for fighter in ships:
+            color = FACTION_COLORS[fighter.faction]
+            self.text.draw(view.surface, fighter.NAME, (x, y), view.px(25), color, max_width=width)
+            rect = Rect(x, y + view.px(22), width, view.px(10))
+            draw_bar(view.surface, rect, fraction_of(fighter.health, fighter.MAX_HEALTH), color)
+            if fighter.MAX_SHIELD > 0:
+                rect = Rect(x, rect.bottom + 2, width, view.px(5))
+                draw_bar(view.surface, rect, fraction_of(fighter.shield, fighter.MAX_SHIELD), SHIELD_COLOR)
+            y += row_height
+
+    def _draw_boss_bars(self, view: _View, y: int) -> None:
+        """Draw the health of bosses at the top, from `y` downwards."""
         players = self.universe.player_ships
         bosses = [
             ship
             for ship in self.universe.ai_ships
             if ship.IS_BOSS and ship.health > 0 and players and ship.is_hostile_to(players[0])
         ]
-        # Between score and minimap, preferably in the middle
-        width = round(min(640, view.size.x * 0.42))
-        leftmost, rightmost = view.size.x * 0.31, view.size.x - 2 * MARGIN - view.px(MINIMAP_SIZE)
-        center = max(leftmost + width / 2, min(rightmost - width / 2, view.size.x / 2))
-        y = MARGIN
+        center, width = self._top_center(view)
         for boss in bosses[:MAX_BOSS_BARS]:
             left = round(center - width / 2)
             color = FACTION_COLORS[boss.faction]
             title = self.text.draw(
-                view.surface, boss.NAME.upper(), (center, y), view.px(28), color, anchor="midtop"
+                view.surface, boss.NAME.upper(), (center, y), view.px(28), color, anchor="midtop", max_width=width
             )
             rect = Rect(left, title.bottom + 2, width, view.px(16))
             view.surface.fill(Color("black"), rect.inflate(4, 4))
@@ -580,18 +885,27 @@ class HudSystem(System):
         if max_shield > 0:
             shield = fraction_of(player.shield, max_shield)
             ghost = self._ghost(view, "shield", shield)
-            rows.append(("SHIELD", shield, SHIELD_COLOR, ghost, 0.0, f"{max(0, player.shield):.0f}", None))
+            shield_text = "MAX" if player.shield >= TEMPORARY_SHIELD else f"{max(0, player.shield):.0f}"
+            rows.append(("SHIELD", shield, SHIELD_COLOR, ghost, 0.0, shield_text, None))
         repairable = 0.0 if invincible else fraction_of(player.max_repair_health, max_health)
         health_text = "INF" if invincible else f"{max(0, math.ceil(player.health))}"
         ghost = self._ghost(view, "health", health)
         rows.append(("HULL", health, health_color(health), ghost, repairable, health_text, None))
         fuel_color = WARNING_COLOR if fuel < LOW_FUEL and self._blink(3) else FUEL_COLOR
         rows.append(("FUEL", fuel, fuel_color, 0.0, 0.0, f"{100 * fuel:.0f}%", None))
-        for label, timer, cooldown, color, key in (
-            ("BOOST", player.boost_cooldown_timer, BOOST_COOLDOWN, BOOST_COLOR, "boost"),
-            ("FLARES", player.flare_cooldown_timer, FLARE_RATE_OF_FIRE, FLARE_BAR_COLOR, "release_flares"),
-        ):
-            ready = 1 - fraction_of(timer, cooldown)
+        abilities = [
+            ("BOOST", 1 - fraction_of(player.boost_cooldown_timer, BOOST_COOLDOWN), BOOST_COLOR, "boost"),
+            (
+                "FLARES",
+                1 - fraction_of(player.flare_cooldown_timer, FLARE_RATE_OF_FIRE),
+                FLARE_BAR_COLOR,
+                "release_flares",
+            ),
+        ]
+        special_charge = getattr(player.arsenal, "special_charge", None)
+        if special_charge is not None:
+            abilities.append(("EMP", special_charge, EMP_COLOR, "special"))
+        for label, ready, color, key in abilities:
             bar_color = color if ready >= 1 else color.lerp(BAR_BACKGROUND, 0.5)
             rows.append((label, ready, bar_color, 0.0, 0.0, "" if ready < 1 else "ready", getattr(keys, key, None)))
 
@@ -647,9 +961,7 @@ class HudSystem(System):
             self.text.draw(view.surface, time_text, (rect.right - 8, rect.top + 4), size, DIM_COLOR, anchor="topright")
             y = rect.top - 4
 
-    def _draw_indicators(
-        self, view: _View, camera: Camera, player: PlayerShip, missiles: list[Rocket]
-    ) -> None:
+    def _draw_indicators(self, view: _View, camera: Camera, player: PlayerShip, missiles: list[Rocket]) -> None:
         """Point at important things that aren't on screen."""
         hostiles: list[tuple[float, Ship]] = []
         allies: list[tuple[float, Ship]] = []
@@ -660,42 +972,77 @@ class HudSystem(System):
         hostiles.sort(key=lambda pair: (not pair[1].IS_BOSS, pair[0]))
         allies.sort(key=lambda pair: (not isinstance(pair[1], PlayerShip), pair[0]))
 
-        for group, limit in ((allies, MAX_ALLY_INDICATORS), (hostiles, MAX_HOSTILE_INDICATORS)):
+        # The most important ones first, because they decide where the others have to go
+        indicators: list[_Indicator] = []
+        for missile in missiles[:MAX_MISSILE_INDICATORS]:
+            color = WARNING_COLOR if self._blink(5) else WHITE
+            pos: Vec2 = camera._world_to_surface(missile)  # noqa: SLF001
+            tip = ellipse_point(pos, view.size)
+            if tip is None:
+                pygame.draw.circle(view.surface, color, pos, view.px(12), width=1)
+            else:
+                indicators.append(_Indicator(tip, color, 7, None))
+        for group, limit in ((hostiles, MAX_HOSTILE_INDICATORS), (allies, MAX_ALLY_INDICATORS)):
             shown = 0
             for distance_squared, ship in group:
                 if shown >= limit:
                     break
+                tip = ellipse_point(camera._world_to_surface(ship), view.size)  # noqa: SLF001
+                if tip is None:
+                    continue
+                shown += 1
                 size = 15 if ship.IS_BOSS else 10
-                color = FACTION_COLORS[ship.faction]
-                shown += self._draw_indicator(view, camera, ship, color, size, math.sqrt(distance_squared))
+                indicator = _Indicator(tip, FACTION_COLORS[ship.faction], size, math.sqrt(distance_squared))
+                indicator.flashing = self.universe.time - self._gunfire.get(id(ship), -math.inf) < GUNFIRE_SECONDS
+                self._place_indicator(view, indicators, indicator)
+        for indicator in reversed(indicators):
+            self._draw_indicator(view, indicator)
 
-        for missile in missiles[:MAX_MISSILE_INDICATORS]:
-            color = WARNING_COLOR if self._blink(5) else WHITE
-            if not self._draw_indicator(view, camera, missile, color, 7, None):
-                pos: Vec2 = camera._world_to_surface(missile)  # noqa: SLF001
-                pygame.draw.circle(view.surface, color, pos, view.px(12), width=1)
+    @staticmethod
+    def _place_indicator(view: _View, others: list[_Indicator], new: _Indicator) -> None:
+        """Add an indicator to `others`, or merge it with one of them, without covering any of them."""
+        spacing = INDICATOR_SPACING * view.scale
+        for other in others:
+            if other.color == new.color and other.tip.distance_to(new.tip) < spacing:
+                other.count += 1
+                other.flashing |= new.flashing
+                return
+        center = view.size / 2
+        axes = Vec2(view.size.x * INDICATOR_AXES[0], view.size.y * INDICATOR_AXES[1])
+        offset = new.tip - center
+        angle = math.atan2(offset.y / axes.y, offset.x / axes.x)
+        # Try to move it along the ellipse, first a little and then further
+        for step in range(9):
+            shift = (step + 1) // 2 * (1 if step % 2 else -1) * 0.5 * spacing / min(axes)
+            tip = center + Vec2(math.cos(angle + shift) * axes.x, math.sin(angle + shift) * axes.y)
+            if all(other.tip.distance_to(tip) >= spacing for other in others):
+                new.tip = tip
+                others.append(new)
+                return
 
-    def _draw_indicator(  # noqa: PLR0913
-        self, view: _View, camera: Camera, target: PosVel, color: Color, size: float, distance: float | None
-    ) -> bool:
-        """Draw an arrow close to the surface's edge if `target` is outside of it, and return whether it is."""
-        pos: Vec2 = camera._world_to_surface(target)  # noqa: SLF001
-        tip = ellipse_point(pos, view.size)
-        if tip is None:
-            return False
-        direction = (pos - view.size / 2).normalize()
+    def _draw_indicator(self, view: _View, indicator: _Indicator) -> None:
+        """Draw an arrow close to the surface's edge."""
+        tip = indicator.tip
+        direction = (tip - view.size / 2).normalize()
         sideways = Vec2(-direction.y, direction.x)
-        size = size * view.scale
+        size = indicator.size * view.scale
+        if indicator.flashing:
+            size *= 1.25
         base = tip - direction * size * 1.2
         points = [tip + direction * size, base + sideways * size, base + direction * size * 0.5, base - sideways * size]
-        pygame.draw.polygon(view.surface, color, points)
+        pygame.draw.polygon(view.surface, WHITE if indicator.flashing else indicator.color, points)
         pygame.draw.polygon(view.surface, Color("black"), points, width=1)
-        if distance is not None:
-            label_pos = tip - direction * (size * 1.5 + 16)
-            self.text.draw(
-                view.surface, f"{distance / 1000:.1f}k", tuple(label_pos), view.px(18), color, anchor="center"
+        if indicator.distance is not None:
+            label = f"{indicator.distance / 1000:.1f}k"
+            if indicator.count > 1:
+                label = f"{indicator.count}x {label}"
+            width, height = self.text.render(label, view.px(20), indicator.color).get_size()
+            # The label's edge, and not its center, has to have a constant distance
+            distance = (
+                indicator.size * view.scale * 1.5 + 8 + abs(direction.x) * width / 2 + abs(direction.y) * height / 2
             )
-        return True
+            label_pos = tip - direction * distance
+            self.text.draw(view.surface, label, tuple(label_pos), view.px(20), indicator.color, anchor="center")
 
     def _draw_missile_warning(self, view: _View, player: PlayerShip, missiles: list[Rocket]) -> None:
         """Tell the player to use flares."""
@@ -710,6 +1057,77 @@ class HudSystem(System):
         pos = (view.size.x / 2, view.size.y * 0.7)
         self.text.draw(view.surface, text, pos, view.px(30), WARNING_COLOR, anchor="center")
 
+    def _draw_toasts(self, view: _View, camera: Camera, player: PlayerShip) -> None:
+        """Draw what `player` just collected above their ship."""
+        x, y = camera._world_to_surface(player)  # noqa: SLF001
+        y -= view.px(60)
+        for toast in reversed(self._toasts):
+            if toast.player is not player:
+                continue
+            alpha = min(1.0, (TOAST_SECONDS - toast.age) / FADE_SECONDS)
+            rect = self.text.draw(
+                view.surface, toast.text, (x, y), view.px(28), toast.color, anchor="midbottom", alpha=alpha
+            )
+            y = rect.top - 2
+
+    def _draw_key_hints(self, view: _View, player: PlayerShip) -> None:
+        """Remind new players of the controls. Everything that's been used disappears."""
+        seconds_left = CONTROLS_SECONDS - self.universe.time
+        hints = self._hints_for(player)
+        if seconds_left <= 0 or player.health <= 0 or all(hint.used_for >= CONTROLS_FADE_SECONDS for hint in hints):
+            return
+        size, gap = view.px(28), view.px(26)
+        rows: list[list[tuple[_KeyHint, int]]] = [[]]
+        row_width = 0
+        for hint in hints:
+            width = (
+                sum(self._key_width(view, key) + 4 for key in hint.keys) + self.text.font(size).size(hint.label)[0] + 6
+            )
+            if rows[-1] and row_width + width + gap > view.size.x * 0.9:
+                rows.append([])
+                row_width = 0
+            row_width += width + gap
+            rows[-1].append((hint, width))
+        fade_out = min(1.0, seconds_left / CONTROLS_FADE_SECONDS)
+        y = round(view.size.y * 0.76)
+        for row in rows:
+            x = round(view.size.x / 2 - (sum(width + gap for _, width in row) - gap) / 2)
+            for hint, width in row:
+                if hint.used_for >= CONTROLS_FADE_SECONDS:
+                    # Leave a gap, so that the others don't jump around
+                    x += width + gap
+                    continue
+                alpha = min(fade_out, 1 - hint.used_for / CONTROLS_FADE_SECONDS)
+                color = FACTION_COLORS[Faction.PLAYER] if hint.used_for > 0 else TEXT_COLOR
+                key_x = x
+                for key in hint.keys:
+                    self._draw_key(view, key, Rect(key_x, y, self._key_width(view, key), view.px(32)), color, alpha)
+                    key_x += self._key_width(view, key) + 4
+                text_pos = (key_x + 4, y + view.px(17))
+                self.text.draw(view.surface, hint.label, text_pos, size, color, anchor="midleft", alpha=alpha)
+                x += width + gap
+            y += view.px(44)
+
+    def _key_width(self, view: _View, key: int) -> int:
+        """Return how wide a key is drawn."""
+        if key in ARROW_KEYS:
+            return view.px(32)
+        return max(view.px(32), self.text.font(view.px(26)).size(key_name(key))[0] + view.px(16))
+
+    def _draw_key(self, view: _View, key: int, rect: Rect, color: Color, alpha: float) -> None:
+        """Draw a key of a keyboard."""
+        self._panel(view.surface, rect)
+        color = Color(BAR_BACKGROUND).lerp(color, max(0.0, alpha))
+        pygame.draw.rect(view.surface, color, rect, width=1, border_radius=6)
+        if key in ARROW_KEYS:
+            direction = ARROW_KEYS[key] * view.px(9)
+            sideways = Vec2(-direction.y, direction.x)
+            center = Vec2(rect.center)
+            points = [center + direction, center - direction * 0.7 + sideways, center - direction * 0.7 - sideways]
+            pygame.draw.polygon(view.surface, color, points)
+        else:
+            self.text.draw(view.surface, key_name(key), rect.center, view.px(26), color, anchor="center")
+
     def _draw_messages(self, view: _View, player: PlayerShip) -> None:
         """Draw the feed in the bottom right corner, and announcements in the middle."""
         y = view.size.y - MARGIN
@@ -718,7 +1136,7 @@ class HudSystem(System):
         for shown in reversed(self._feed):
             for line in reversed(self.text.wrap(shown.text(), size, max_width)):
                 pos = (view.size.x - MARGIN, y)
-                color = shown.message.color
+                color = shown.message.color.lerp(DIM_COLOR, 0.6) if shown.is_chatter() else shown.message.color
                 rect = self.text.draw(
                     view.surface, line, pos, size, color, anchor="bottomright", alpha=shown.alpha(), max_width=max_width
                 )
@@ -734,14 +1152,23 @@ class HudSystem(System):
             ).bottom
         for shown in self._announcements:
             pos = (view.size.x / 2, y - 12 * max(0.0, 1 - 6 * shown.age))
-            text, color = shown.text(), shown.message.color
-            rect = self.text.draw(
-                view.surface, text, pos, view.px(72), color, anchor="midtop", alpha=shown.alpha(), max_width=max_width
-            )
-            y = rect.bottom + 4
+            text, color, size = shown.text(), shown.message.color, view.px(72)
+            lines = [text]
+            if self.text.font(size).size(text)[0] > 1.4 * max_width:
+                # Two lines are easier to read than tiny letters
+                size = view.px(50)
+                lines = self.text.wrap(text, size, max_width)
+            for line in lines:
+                rect = self.text.draw(
+                    view.surface, line, pos, size, color, anchor="midtop", alpha=shown.alpha(), max_width=max_width
+                )
+                y = rect.bottom + 4
+                pos = (pos[0], y)
 
     @global_profiler.profile_method
-    def _draw_minimap(self, view: _View, camera: Camera, player: PlayerShip, missiles: list[Rocket]) -> None:  # noqa: C901
+    def _draw_minimap(  # noqa: C901, PLR0912
+        self, view: _View, camera: Camera, player: PlayerShip, missiles: list[Rocket], *, is_ship: bool = True
+    ) -> None:
         """Draw the player's surroundings. Zooms out until the closest enemy is visible."""
         universe = self.universe
         minimap = view.minimap
@@ -796,9 +1223,10 @@ class HudSystem(System):
                 if ship.IS_BOSS:
                     pygame.draw.circle(surface, WHITE, pos, 7, width=1)
 
-        forward = player.get_faced_direction()
-        sideways = Vec2(-forward.y, forward.x)
-        center = size / 2
-        points = [center + forward * 6, center - forward * 4 + sideways * 4, center - forward * 4 - sideways * 4]
-        pygame.draw.polygon(surface, FACTION_COLORS[Faction.PLAYER], points)
+        if is_ship:
+            forward = player.get_faced_direction()
+            sideways = Vec2(-forward.y, forward.x)
+            center = size / 2
+            points = [center + forward * 6, center - forward * 4 + sideways * 4, center - forward * 4 - sideways * 4]
+            pygame.draw.polygon(surface, FACTION_COLORS[Faction.PLAYER], points)
         pygame.draw.rect(surface, PANEL_BORDER_COLOR, surface.get_rect(), width=2)
